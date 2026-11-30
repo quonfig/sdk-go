@@ -12,8 +12,9 @@ qf1 secrets (qfg-8seuf.9; spec `project/plans/secrets-qf1-spec.md`).
   "secret"` entries on the wire are read as qf1 values and decrypted on get
   with the private keys in the `QUONFIG_KEYSET*` env var each value names.
   A missing or invalid keyset, or a key this runtime does not hold, fails only
-  that read with `ErrUnableToDecrypt` (message `qf1 <class>: ...`, naming the
-  keyset and fingerprints), never startup.
+  that read with `ErrUnableToDecrypt` (message `unable_to_decrypt: config
+  "<key>": qf1 <class>: ...`, naming the keyset and fingerprints), never
+  startup.
 - `ConfigTypeSecret` (`"secret"`), also in `evalcore`. Datadir mode loads
   `secrets/` last, so a secret shadows a same-key document in `configs/`.
 - Telemetry reports secret evaluations with type `secret`, redacted over the

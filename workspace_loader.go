@@ -28,8 +28,11 @@ var workspaceSubdirectories = []string{
 	secretsSubdirectory,
 }
 
-// secretsSubdirectory holds qf1 secrets. A document's directory, not its
-// "type" field, makes it a secret.
+// secretsSubdirectory holds qf1 secrets. Every document loaded from it is a
+// secret, whatever its "type" field says. A document in another directory
+// whose "type" is "secret" is treated as a secret too (the resolver keys on
+// the type); qfg-verify rejects such a file, because a document's type must
+// match its directory.
 const secretsSubdirectory = "secrets"
 
 type workspaceConfig struct {

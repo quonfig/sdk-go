@@ -41,8 +41,10 @@ var ErrUnableToCoerce = errors.New("unable_to_coerce_env_var")
 // for a qf1 failure (class is one of the qf1 spec's reader classes, such as
 // keyset_missing or key_not_held; the detail names the keyset and the
 // fingerprints, never key material or the value), or names decryptWith for an
-// old-format value. The text is for people, not for matching. The error
-// wraps two errors, so errors.Unwrap returns nil; use errors.Is.
+// old-format value. The text is for people, not for matching. A qf1 failure
+// wraps two errors (ErrUnableToDecrypt and the qf1 error), so errors.Unwrap
+// returns nil for it; the decryptWith and non-string-secret errors wrap only
+// ErrUnableToDecrypt. Use errors.Is, which works for all of them.
 var ErrUnableToDecrypt = errors.New("unable_to_decrypt")
 
 // ErrTypeMismatch is returned by a typed getter when the config's value is not
