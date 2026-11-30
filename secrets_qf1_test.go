@@ -444,3 +444,25 @@ func TestDecryptedSecretStaysConfidential(t *testing.T) {
 		}
 	}
 }
+
+// A secret value whose type is not "string" is refused even when its value
+// is a valid qf1 string (qf1 spec 10.2: every secret value is type string).
+func TestSecretValueOfNonStringTypeIsRefused(t *testing.T) {
+	v := loadSDKQf1Vectors(t)
+	short := positiveByName(t, v, "short-ascii")
+	doc := strings.Replace(stringDoc("dur", "secret", short.Ciphertext, true, ""), `"type":"string"`, `"type":"duration"`, 1)
+	if !strings.Contains(doc, `"type":"duration"`) {
+		t.Fatalf("test doc not rewritten: %s", doc)
+	}
+	c := newDatadirClient(t, writeQf1Workspace(t, map[string]string{"secrets/dur.json": doc}), v.PositiveEnv)
+	val, _, ok, err := c.EvaluateKey("dur", nil)
+	if !errors.Is(err, ErrUnableToDecrypt) || ok {
+		t.Fatalf("dur = %+v ok=%v err=%v; want ErrUnableToDecrypt", val, ok, err)
+	}
+}
+
+func TestConfigTypeSecretValue(t *testing.T) {
+	if ConfigTypeSecret != "secret" {
+		t.Fatalf("ConfigTypeSecret = %q", ConfigTypeSecret)
+	}
+}
