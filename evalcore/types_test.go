@@ -35,3 +35,11 @@ func TestEvalcoreValueUnmarshalJSONRejectsString(t *testing.T) {
 		t.Fatal("expected error for stringified json, got nil")
 	}
 }
+
+// ConfigTypeSecret must match the wire and datadir value "secret" (qf1 spec
+// 13.1); api-delivery compares against it.
+func TestConfigTypeSecretValue(t *testing.T) {
+	if ConfigTypeSecret != "secret" {
+		t.Fatalf("ConfigTypeSecret = %q, want %q", ConfigTypeSecret, "secret")
+	}
+}
