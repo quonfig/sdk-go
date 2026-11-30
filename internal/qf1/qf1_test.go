@@ -189,22 +189,36 @@ func classOf(err error) Class {
 	return ""
 }
 
+// entryWindows returns every 12-character window of a private entry's
+// base64url body (and the whole body): no slice of an entry this long may
+// reach an error.
+func entryWindows(body string) []string {
+	out := []string{body}
+	for i := 0; i+12 <= len(body); i++ {
+		out = append(out, body[i:i+12])
+	}
+	return out
+}
+
 // secretFragments lists every string an error must never contain for this
-// env: each private entry, its base64url body, and the hex of its bytes.
+// env: every 12-character window of each private entry body (from the env
+// and from the vector keysets) and every window of each key's bytes in the
+// encodings byteWindows covers.
 func secretFragments(t *testing.T, v *vectors, env map[string]string) []string {
 	t.Helper()
 	var out []string
 	for _, val := range env {
 		for _, piece := range strings.Split(val, ",") {
 			piece = strings.Trim(piece, " \t\r\n")
-			if body, ok := strings.CutPrefix(piece, "qf1-priv-"); ok && len(body) >= 16 {
-				out = append(out, body[:16])
+			if body, ok := strings.CutPrefix(piece, "qf1-priv-"); ok && len(body) >= 12 {
+				out = append(out, entryWindows(body)...)
 			}
 		}
 	}
 	for _, ks := range v.Keysets {
 		for _, k := range ks.Keys {
-			out = append(out, strings.TrimPrefix(k.PrivateKey, "qf1-priv-")[:16], k.PrivateKeyHex[:16])
+			out = append(out, entryWindows(strings.TrimPrefix(k.PrivateKey, "qf1-priv-"))...)
+			out = append(out, byteWindows(mustHex(t, k.PrivateKeyHex))...)
 		}
 	}
 	return out
@@ -679,24 +693,36 @@ func derivedSecrets(t *testing.T, value string, env map[string]string) (secrets 
 	return [][]byte{shared, prk, okm, key, nonce, held.private.Bytes()}, plain
 }
 
+// byteWindows renders every window of 4 to 6 bytes of b, at every offset, in
+// every form a careless error could use: hex in both cases, standard and URL
+// base64 padded and unpadded, and Go's %v decimal-byte form ("1 2 3 4",
+// which is also what a struct holding the slice prints).
+func byteWindows(b []byte) []string {
+	var out []string
+	for n := 4; n <= 6; n++ {
+		for i := 0; i+n <= len(b); i++ {
+			w := b[i : i+n]
+			h := hex.EncodeToString(w)
+			out = append(out, h, strings.ToUpper(h),
+				base64.StdEncoding.EncodeToString(w), base64.RawStdEncoding.EncodeToString(w),
+				base64.URLEncoding.EncodeToString(w), base64.RawURLEncoding.EncodeToString(w),
+				strings.Trim(fmt.Sprintf("%v", w), "[]"))
+		}
+	}
+	return out
+}
+
 func forbiddenFrom(secrets [][]byte, plaintext []byte) []string {
 	var out []string
 	for _, s := range secrets {
 		out = append(out, encodings(s)...)
-		// A 6-byte slice of any intermediate is a leak too: hex at every
-		// offset, base64 at the 3-byte boundaries where its text aligns.
-		for i := 0; i+6 <= len(s); i++ {
-			out = append(out, hex.EncodeToString(s[i:i+6]))
-			if i%3 == 0 {
-				out = append(out, base64.RawStdEncoding.EncodeToString(s[i:i+6]), base64.RawURLEncoding.EncodeToString(s[i:i+6]))
-			}
-		}
+		out = append(out, byteWindows(s)...)
 	}
 	out = append(out, encodings(plaintext)...)
-	// Any 6-byte window of the plaintext, as text or hex, is a leak too.
-	for i := 0; i+6 <= len(plaintext); i++ {
-		w := plaintext[i : i+6]
-		out = append(out, string(w), hex.EncodeToString(w))
+	out = append(out, byteWindows(plaintext)...)
+	// Any 5-byte window of the plaintext as raw text is a leak too.
+	for i := 0; i+5 <= len(plaintext); i++ {
+		out = append(out, string(plaintext[i:i+5]))
 	}
 	return out
 }
@@ -793,7 +819,7 @@ func TestInvalidKeysetNameIsNotQuoted(t *testing.T) {
 		if classOf(err) != InvalidKeysetName {
 			t.Fatalf("%q: class %q", name, classOf(err))
 		}
-		if !strings.Contains(err.Error(), fmt.Sprintf("%d characters", len(name))) {
+		if !strings.Contains(err.Error(), fmt.Sprintf("%d bytes", len(name))) {
 			t.Fatalf("%q: error %q does not give the length", name, err)
 		}
 		assertNoLeak(t, err, "SENTINEL", "HOME", "SSSS", strings.TrimSpace(name))
@@ -881,6 +907,16 @@ func TestFIPSOnlyRuntimeRefusal(t *testing.T) {
 		if !strings.Contains(msg, "X25519") || !strings.Contains(msg, "fips140") {
 			t.Fatalf("does not name the runtime restriction: %s", msg)
 		}
+		// Spec 6.2: every entry's format is checked (step 4) before any key
+		// is derived (step 5), so a malformed entry is reported as such even
+		// when this runtime would refuse X25519 for the good one.
+		good := strings.Split(v.PositiveEnv[c.Keyset], ",")[0]
+		for want, value := range map[int]string{1: "qf1-priv-short," + good, 2: good + ",qf1-priv-short"} {
+			_, kerr := ParseKeyset(c.Keyset, value, true)
+			if classOf(kerr) != KeysetInvalid || !strings.Contains(kerr.Error(), fmt.Sprintf("entry %d is not a qf1 private key", want)) {
+				t.Fatalf("bad entry %d under fips140=only: got %v", want, kerr)
+			}
+		}
 		fmt.Println("FIPS_CHILD_OK:", msg)
 		return
 	}
@@ -897,4 +933,28 @@ func TestFIPSOnlyRuntimeRefusal(t *testing.T) {
 		t.Fatalf("child did not run the check:\n%s", out)
 	}
 	t.Logf("%s", out)
+}
+
+// TestReaderKeysetUnsetAfterSet: a keyset env var that disappears after a
+// successful read is keyset_missing on the next read, not a cached keyset.
+func TestReaderKeysetUnsetAfterSet(t *testing.T) {
+	v := loadVectors(t)
+	c := v.Positive[0]
+	env := map[string]string{c.Keyset: v.PositiveEnv[c.Keyset]}
+	var mu sync.Mutex
+	r := NewReader(func(name string) (string, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		val, ok := env[name]
+		return val, ok
+	})
+	if got, err := r.Decrypt(c.Ciphertext); err != nil || got != c.Plaintext {
+		t.Fatalf("first read: %q %v", got, err)
+	}
+	mu.Lock()
+	delete(env, c.Keyset)
+	mu.Unlock()
+	if _, err := r.Decrypt(c.Ciphertext); classOf(err) != KeysetMissing {
+		t.Fatalf("after unset: %v, want keyset_missing", err)
+	}
 }

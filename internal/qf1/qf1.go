@@ -15,6 +15,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -140,7 +141,7 @@ func Parse(v string) (*Ciphertext, error) {
 	if !keysetNameRE.MatchString(keyset) {
 		// Never echo the field: it is writer-controlled and could hold a
 		// pasted private key or plaintext. Its length is enough to debug.
-		return nil, fail(InvalidKeysetName, "keyset field is not a valid keyset name (%d characters; names match %s)", len(keyset), keysetNamePattern)
+		return nil, fail(InvalidKeysetName, "keyset field is not a valid keyset name (%d bytes; names match %s)", len(keyset), keysetNamePattern)
 	}
 	if !fingerprintRE.MatchString(fp) {
 		return nil, fail(Malformed, "fingerprint field is not 8 lowercase hex characters")
@@ -220,16 +221,22 @@ func ParseKeyset(name, value string, set bool) (*Keyset, error) {
 	if len(entries) == 0 {
 		return nil, fail(KeysetMissing, "%s is set but holds no keys", shown)
 	}
-	ks := &Keyset{name: name, keys: make(map[string]heldKey, len(entries))}
+	// Step 4: every entry's format is checked before any key is derived, so
+	// a malformed entry is always reported as such (by its position), even
+	// in a runtime that would refuse X25519 for the good ones.
+	raws := make([][]byte, len(entries))
 	for i, entry := range entries {
-		// Whether the entry is well formed is decided here, by format alone:
-		// any 32 bytes are a valid X25519 private key (spec 5.2).
 		raw, err := ParsePrivateKeyEntry(entry)
 		if err != nil {
 			return nil, fail(KeysetInvalid, "%s entry %d is not a qf1 private key", shown, i+1)
 		}
-		// So a library refusal of a well-formed entry is the runtime's
-		// restriction (FIPS-only mode), not a bad key.
+		raws[i] = raw
+	}
+	// Step 5: derive. Any 32 bytes are a valid X25519 private key (spec
+	// 5.2), so a library refusal here is the runtime's restriction
+	// (FIPS-only mode), not a bad key.
+	ks := &Keyset{name: name, keys: make(map[string]heldKey, len(entries))}
+	for _, raw := range raws {
 		priv, err := ecdh.X25519().NewPrivateKey(raw)
 		if err != nil {
 			return nil, errRuntimeRefusedX25519(name)
@@ -384,7 +391,14 @@ func (r *Reader) keyset(name string) (*Keyset, error) {
 		return c.keyset, c.err
 	}
 	ks, err := ParseKeyset(name, value, true)
-	r.cache[name] = cachedKeyset{digest: digest, keyset: ks, err: err}
+	// Cache a parsed keyset or a keyset_invalid verdict (both depend only on
+	// the value). Never cache a runtime refusal: FIPS enforcement can differ
+	// per goroutine (crypto/fips140.WithoutEnforcement), so a refusal on one
+	// read must not poison the keyset for the client's life.
+	var qe *Error
+	if err == nil || (errors.As(err, &qe) && qe.Class == KeysetInvalid) {
+		r.cache[name] = cachedKeyset{digest: digest, keyset: ks, err: err}
+	}
 	return ks, err
 }
 
