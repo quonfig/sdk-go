@@ -2,7 +2,7 @@
 
 All notable changes to the Quonfig Go SDK are documented here.
 
-## Unreleased
+## 2.2.0 - 2026-11-30
 
 qf1 secrets (qfg-8seuf.9; spec `project/plans/secrets-qf1-spec.md`).
 
@@ -14,35 +14,44 @@ qf1 secrets (qfg-8seuf.9; spec `project/plans/secrets-qf1-spec.md`).
   A missing or invalid keyset, or a key this runtime does not hold, fails only
   that read with `ErrUnableToDecrypt` (message `unable_to_decrypt: config
   "<key>": qf1 <class>: ...`, naming the keyset and fingerprints), never
-  startup.
+  startup (qfg-8seuf.9).
 - `ConfigTypeSecret` (`"secret"`), also in `evalcore`. Datadir mode loads
-  `secrets/` last, so a secret shadows a same-key document in `configs/`.
+  `secrets/` last, so a secret shadows a same-key document in `configs/`
+  (qfg-8seuf.9).
 - Telemetry reports secret evaluations with type `secret`, redacted over the
-  stored ciphertext.
+  stored ciphertext (qfg-8seuf.9).
 
-### Changed
+### Changed (behaviour change, minor)
 
-- Values that carry `decryptWith` (the old secrets format) are no longer
-  decrypted: reading one fails with `ErrUnableToDecrypt` and a message naming
-  `decryptWith`. Move such secrets to `secrets/` before upgrading.
-- Upgrade note (minimum version): an older sdk-go does not read secrets.
-  Over the wire it returns the raw `qf1:` string as the value of a secret key.
-  In datadir mode it never opens `secrets/`: a key only there is missing, and
-  a key with an old copy in `configs/` is served from that copy. Upgrade every
-  reader before relying on secrets.
+- Old-format values (`decryptWith`, the pre-qf1 secrets format) no longer
+  decrypt. The SDK no longer has an old-format decryptor: reading such a
+  value, from any typed getter, returns the zero value, `false` and an error
+  wrapping `ErrUnableToDecrypt` whose message names `decryptWith`, and logs
+  once per key that your default applies. Move such secrets to `secrets/`
+  with the `qfg` CLI before upgrading (qfg-8seuf.9). Approved as a minor by
+  Jeff (qfg-8seuf.9, 2026-11-30; prod corpus scan 2026-11-30: 0 customer
+  workspaces hold decryptWith values).
+- Upgrade note (minimum version): workspaces that store secrets in `secrets/`
+  need sdk-go 2.2.0 or newer, in both API (delivery) and datadir mode. An
+  older sdk-go does not read secrets. Over the wire it returns the raw `qf1:`
+  string as the value of a secret key. In datadir mode it never opens
+  `secrets/`: a key only there is missing, and a key with an old copy in
+  `configs/` is served from that copy. Upgrade every reader before relying on
+  secrets (qfg-8seuf.9).
 - Detect a secret read failure with `errors.Is(err, ErrUnableToDecrypt)`; the
   message (`unable_to_decrypt: config "<key>": qf1 <class>: ...`) is for
   people. An invalid keyset name in a value is never echoed in it; valid names
-  are cut at 64 characters.
+  are cut at 64 characters (qfg-8seuf.9).
 
 ### Deprecated
 
 - `Value.DecryptWith`: still decoded, so such values can be refused, but never
-  honoured.
+  honoured (qfg-8seuf.9).
 
 ### Removed
 
-- The internal old-format decryptor (`internal/encryption`; not public API).
+- The internal old-format decryptor (`internal/encryption`; not public API)
+  (qfg-8seuf.9).
 
 ## 2.1.0 - 2026-10-29
 
