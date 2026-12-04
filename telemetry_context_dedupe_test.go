@@ -110,9 +110,6 @@ func lastPost(t *testing.T, rec *telemetryPostRecorder, want int) string {
 // flushed window must carry the same evaluation summaries, context shapes and
 // example contexts.
 func TestTelemetryContextDedupeMatchesAlwaysRecording(t *testing.T) {
-	if testing.Short() {
-		t.Skip("drives several thousand evaluations through real telemetry flushes")
-	}
 	for _, mode := range []ContextTelemetryMode{ContextTelemetryPeriodicExample, ContextTelemetryShapes} {
 		t.Run(string(mode), func(t *testing.T) {
 			g := &goldenGen{r: rand.New(rand.NewSource(goldenSeed + 1))}
@@ -326,5 +323,32 @@ func TestLogLevelLookupAllocationsWithTelemetry(t *testing.T) {
 			t.Errorf("%s: %.0f allocations per read with telemetry on, want at most %d", req.name, allocs, ceiling)
 		}
 		t.Logf("%s: %.0f allocations per read with telemetry on", req.name, allocs)
+	}
+}
+
+// TestTelemetryContextSkipSurvivesQueuedSummaries covers ordinary configs,
+// whose every evaluation queues an evaluation summary. Those summaries must
+// not hold up the skip: once the context has been aggregated, every repeat
+// read skips, with no waiting for the queue to drain in between.
+func TestTelemetryContextSkipSurvivesQueuedSummaries(t *testing.T) {
+	g := &goldenGen{r: rand.New(rand.NewSource(goldenSeed + 2))}
+	envelope, keys := g.envelope(t)
+	rec := newTelemetryPostRecorder(t)
+	c := dedupeTestClient(t, rec, ContextTelemetryPeriodicExample, true, envelope)
+	ctx := NewContextSet().WithNamedContextValues("user", map[string]interface{}{"key": "u1", "plan": "pro"})
+
+	_, _, _ = c.GetStringValue(keys[0], ctx)
+	awaitTelemetryIdle(t, c)
+
+	const reads = 2000
+	skipped := 0
+	for n := 0; n < reads; n++ {
+		if _, recorded := c.telemetry.contextRecorded(c.opts.GlobalContext, ctx); recorded {
+			skipped++
+		}
+		c.EvaluateDetails(keys[n%len(keys)], ctx)
+	}
+	if skipped != reads {
+		t.Fatalf("%d of %d repeat reads skipped the context record, want all", skipped, reads)
 	}
 }

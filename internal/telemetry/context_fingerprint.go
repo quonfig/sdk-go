@@ -28,8 +28,9 @@ import (
 //     before the aggregators are cleared, a field that changes type empties
 //     it, and the rate-limit expiry is stored with the entry and checked
 //     against the clock.
-//   - The evaluating goroutine skips only while the queue is empty, so no
-//     record made before this one is still waiting to change the aggregators.
+//   - The evaluating goroutine skips only while no context record is queued,
+//     so no context recorded before this one is still waiting to change the
+//     context aggregators. Queued evaluation records never touch them.
 //
 // Contexts holding anything but plain scalars and string lists are not
 // fingerprinted and are always recorded, as before.

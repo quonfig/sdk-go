@@ -351,10 +351,19 @@ func TestContextRecordedLifecycle(t *testing.T) {
 		t.Fatal("not recorded after the record was aggregated")
 	}
 
-	// Any record still waiting in the queue blocks the skip, whatever it is.
+	// A queued evaluation record cannot change the context aggregators, so
+	// it does not block the skip. Any queued context record does.
 	s.RecordEvaluation(EvalMatch{ConfigID: "1", ConfigKey: "flag", ConfigType: "config"})
+	if s.PendingRecords() == 0 {
+		t.Fatal("the evaluation record was not queued")
+	}
+	if !s.ContextRecorded(fp) {
+		t.Fatal("a queued evaluation record blocked the skip")
+	}
+	other := map[string]map[string]interface{}{"user": {"key": "u2", "plan": "free"}}
+	s.RecordContext(ContextData{Contexts: other, Fingerprint: fpOf(s, other)})
 	if s.ContextRecorded(fp) {
-		t.Fatal("recorded while another record is queued")
+		t.Fatal("recorded while another context record is queued")
 	}
 	s.drainQueue()
 	if !s.ContextRecorded(fp) {

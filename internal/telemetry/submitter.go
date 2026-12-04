@@ -51,7 +51,11 @@ type Submitter struct {
 	runCtx         context.Context
 	abortRun       context.CancelCauseFunc
 	pending        atomic.Int64
-	procMu         sync.Mutex // serializes aggregation between the consumer and a tick
+	// pendingContexts counts the queued ContextData records only. Evaluation
+	// records never touch the context aggregators or the recorded set, so
+	// they do not hold up the context dedupe.
+	pendingContexts atomic.Int64
+	procMu          sync.Mutex // serializes aggregation between the consumer and a tick
 
 	// Pre-queue context dedupe (see context_fingerprint.go). recorded is
 	// written only under procMu; ContextRecorded reads it from evaluating
@@ -462,12 +466,26 @@ func (s *Submitter) RecordEvaluation(match EvalMatch) {
 }
 
 func (s *Submitter) enqueue(item queueItem) {
+	_, isContext := item.(ContextData)
 	s.pending.Add(1)
+	if isContext {
+		s.pendingContexts.Add(1)
+	}
 	select {
 	case s.queue <- item:
 	default:
-		s.pending.Add(-1) // queue full, drop
+		s.settle(item) // queue full, drop
 	}
+}
+
+// settle marks a queued record as finished. It runs after the record has
+// been aggregated (or dropped), so a reader that sees no pending contexts
+// also sees everything those contexts did to the recorded set.
+func (s *Submitter) settle(item queueItem) {
+	if _, isContext := item.(ContextData); isContext {
+		s.pendingContexts.Add(-1)
+	}
+	s.pending.Add(-1)
 }
 
 func (m EvalMatch) isValid() bool {
@@ -530,7 +548,7 @@ func (s *Submitter) consumeQueue() {
 			s.procMu.Lock()
 			s.processItem(item)
 			s.procMu.Unlock()
-			s.pending.Add(-1)
+			s.settle(item)
 		case <-s.stopCh:
 			return
 		}
@@ -580,8 +598,8 @@ func (s *Submitter) NewContextFingerprinter() ContextFingerprinter {
 // right now would change nothing, so the caller can skip RecordContext. See
 // context_fingerprint.go for why a true answer is exact.
 //
-// The order of the two reads matters. An empty queue (pending == 0) means
-// every record made before this call has been aggregated, and any change it
+// The order of the two reads matters. No queued context (pendingContexts ==
+// 0) means every context recorded before this call has been aggregated, and any change it
 // made to the aggregators has already removed the entries it invalidated.
 // Reading the set after that can only see entries that are true now, or
 // entries removed by a record or flush that is concurrent with this call.
@@ -589,7 +607,7 @@ func (s *Submitter) ContextRecorded(fp ContextFingerprint) bool {
 	if !fp.valid || s.cfg.DisableContextDedupe {
 		return false
 	}
-	if s.pending.Load() != 0 {
+	if s.pendingContexts.Load() != 0 {
 		return false
 	}
 	until, ok := s.recorded.lookup(fp)
@@ -618,7 +636,7 @@ func (s *Submitter) drainQueueLocked() {
 		select {
 		case item := <-s.queue:
 			s.processItem(item)
-			s.pending.Add(-1)
+			s.settle(item)
 		default:
 			return
 		}
