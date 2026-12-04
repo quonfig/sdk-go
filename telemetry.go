@@ -65,6 +65,7 @@ func newTelemetrySubmitter(opts Options) *telemetrySubmitter {
 		MaxExampleContexts:         opts.TelemetryMaxExampleContexts,
 		MaxExampleContextsSeen:     opts.TelemetryMaxExampleContextsSeen,
 		Clock:                      opts.testTelemetryClock,
+		DisableContextDedupe:       opts.testDisableTelemetryContextDedupe,
 	}
 	if opts.HTTPClient != nil {
 		cfg.HTTPClient = opts.HTTPClient
@@ -117,8 +118,20 @@ func (t *telemetrySubmitter) RecordEvaluation(result *EvalResult, resolved *Valu
 	})
 }
 
+// contextFingerprint is telemetry.ContextFingerprint under a name that the
+// rest of the package can use without importing the telemetry package (whose
+// name the client's own telemetry variables shadow).
+type contextFingerprint = telemetry.ContextFingerprint
+
 // RecordContext converts a ContextSet to telemetry.ContextData and records it.
 func (t *telemetrySubmitter) RecordContext(ctx *ContextSet) {
+	t.recordContext(ctx, telemetry.ContextFingerprint{})
+}
+
+// recordContext is RecordContext with the context's fingerprint (see
+// contextRecorded) attached, so that once the aggregators have taken this
+// context in, later evaluations with an identical one can skip the record.
+func (t *telemetrySubmitter) recordContext(ctx *ContextSet, fp telemetry.ContextFingerprint) {
 	if ctx == nil {
 		return
 	}
@@ -127,12 +140,64 @@ func (t *telemetrySubmitter) RecordContext(ctx *ContextSet) {
 	// contexts off, nothing renders a context value: v1.5.0 never ran a
 	// value's MarshalText/MarshalJSON in those modes, and this runs on every
 	// evaluation.
+	var data telemetry.ContextData
 	switch {
 	case t.submitter.ExampleContextsEnabled():
-		t.submitter.RecordContext(contextSetToTelemetryData(ctx))
+		data = contextSetToTelemetryData(ctx)
 	case t.submitter.ContextShapesEnabled():
-		t.submitter.RecordContext(contextSetToTelemetryShapes(ctx))
+		data = contextSetToTelemetryShapes(ctx)
+	default:
+		return
 	}
+	data.Fingerprint = fp
+	t.submitter.RecordContext(data)
+}
+
+// contextRecorded reports whether recording Merge(global, call) would change
+// nothing in telemetry right now, in which case the caller skips building and
+// recording the merged context. It also returns the context's fingerprint for
+// recordContext when the answer is no.
+//
+// It reads the two layers in place, as Merge would combine them: a named
+// context in call replaces the one of the same name in global.
+func (t *telemetrySubmitter) contextRecorded(global, call *ContextSet) (fp telemetry.ContextFingerprint, recorded bool) {
+	sub := t.submitter
+	if !sub.ExampleContextsEnabled() && !sub.ContextShapesEnabled() {
+		return fp, true // context telemetry is off (or the transport is disabled)
+	}
+
+	f := sub.NewContextFingerprinter()
+	contexts := 0
+	if call != nil {
+		for name, nc := range call.data {
+			fingerprintNamedContext(&f, name, nc)
+			contexts++
+		}
+	}
+	if global != nil {
+		for name, nc := range global.data {
+			if call != nil {
+				if _, overridden := call.data[name]; overridden {
+					continue
+				}
+			}
+			fingerprintNamedContext(&f, name, nc)
+			contexts++
+		}
+	}
+	if contexts == 0 {
+		return fp, true // an empty context set is never recorded
+	}
+	fp = f.Sum()
+	return fp, sub.ContextRecorded(fp)
+}
+
+func fingerprintNamedContext(f *telemetry.ContextFingerprinter, name string, nc *NamedContext) {
+	f.BeginContext(name)
+	for field, value := range nc.Data {
+		f.Field(field, value)
+	}
+	f.EndContext()
 }
 
 // RecordHedgeFired records one config-fetch cycle whose hedge fired the

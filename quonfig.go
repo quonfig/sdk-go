@@ -661,21 +661,30 @@ func (c *Client) resolveDetailUnsafe(key string, ctx *ContextSet, wantDetails bo
 
 	// The evaluation context is the call context layered over the global one.
 	// The SDK's own evaluator can read the two layers in place. A merged
-	// ContextSet is built only when something needs a real one: telemetry
-	// (which records the merged context), or an evaluator or resolver that is
-	// not the SDK's own.
+	// ContextSet is built only when something needs a real one: an evaluator
+	// or resolver that is not the SDK's own, or telemetry recording a context
+	// it has not already taken in.
 	rtEvaluator, ownEvaluator := evaluator.(*runtimeEvaluator)
 	_, ownResolver := resolver.(*runtimeResolver)
-	layered := telemetry == nil && ownEvaluator && (resolver == nil || ownResolver)
+	layered := ownEvaluator && (resolver == nil || ownResolver)
+
+	// Record context for telemetry (before evaluation, same as old sdk-go),
+	// unless recording it would change nothing (see contextRecorded).
+	var contextFP contextFingerprint
+	recordContext := false
+	if telemetry != nil {
+		var recorded bool
+		contextFP, recorded = telemetry.contextRecorded(globalContext, ctx)
+		recordContext = !recorded
+	}
 
 	var mergedCtx *ContextSet
-	if !layered {
+	if !layered || recordContext {
 		mergedCtx = Merge(globalContext, ctx)
-
-		// Record context for telemetry (before evaluation, same as old sdk-go)
-		if telemetry != nil {
-			telemetry.RecordContext(mergedCtx)
-		}
+		layered = false
+	}
+	if recordContext {
+		telemetry.recordContext(mergedCtx, contextFP)
 	}
 
 	// If we have an evaluator, use it for full rule evaluation with context.
