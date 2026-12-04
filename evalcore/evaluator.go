@@ -150,6 +150,12 @@ func (e *Evaluator) evaluateSingleCriterion(cfg *Config, criterion Criterion, ct
 		contextExists = true
 	}
 
+	// Only the segment operators need a resolver. Building the closure for
+	// every criterion allocated on each one evaluated.
+	if criterion.Operator != OpInSeg && criterion.Operator != OpNotInSeg {
+		return EvaluateCriterion(contextValue, contextExists, criterion, nil)
+	}
+
 	// Build a segment resolver that recursively evaluates segment configs
 	segmentResolver := func(segmentKey string) (bool, bool) {
 		if e.configStore == nil {

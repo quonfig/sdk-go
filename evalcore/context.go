@@ -76,9 +76,8 @@ func (cs *ContextSet) GetContextValue(propertyName string) (interface{}, bool) {
 // splitAtFirstDot splits at the first "." and returns (before, after).
 // If there is no dot, returns ("", input).
 func splitAtFirstDot(input string) (string, string) {
-	parts := strings.SplitN(input, ".", 2)
-	if len(parts) == 1 {
-		return "", parts[0]
+	if i := strings.IndexByte(input, '.'); i >= 0 {
+		return input[:i], input[i+1:]
 	}
-	return parts[0], parts[1]
+	return "", input
 }

@@ -511,8 +511,22 @@ func goldenContext(cs *ContextSet) string {
 	return b.String()
 }
 
-// goldenRun evaluates every case and returns the full output stream.
-func goldenRun(t *testing.T) []byte {
+// goldenForeignResolver hides the SDK's resolver behind another type. The
+// client then cannot assume the resolver ignores the context, so it builds the
+// merged ContextSet for every read (the path a telemetry-enabled client also
+// takes) instead of reading the global and call layers in place.
+type goldenForeignResolver struct{ inner ValueResolver }
+
+func (r goldenForeignResolver) ResolveValue(val *Value, configKey string, valueType ValueType, envID string, ctx *ContextSet) (*Value, error) {
+	if ctx == nil {
+		panic("merged path must pass the merged context to the resolver")
+	}
+	return r.inner.ResolveValue(val, configKey, valueType, envID, ctx)
+}
+
+// goldenRun evaluates every case and returns the full output stream. With
+// forceMerged every client is pushed onto the merged-context path.
+func goldenRun(t *testing.T, forceMerged bool) []byte {
 	t.Helper()
 	// Keep a developer's shell (direnv) from turning these into network
 	// clients or injecting a dev context.
@@ -549,6 +563,11 @@ func goldenRun(t *testing.T) []byte {
 		t.Cleanup(c.Close)
 		c.installEnvelope(envelope, -1)
 		goldenSeedEvaluator(c, int64(100+i))
+		if forceMerged {
+			c.mu.Lock()
+			c.resolver = goldenForeignResolver{inner: c.resolver}
+			c.mu.Unlock()
+		}
 		clients[i] = c
 	}
 
@@ -597,7 +616,7 @@ func goldenRun(t *testing.T) []byte {
 }
 
 func TestEvaluationGolden(t *testing.T) {
-	stream := goldenRun(t)
+	stream := goldenRun(t, false)
 	if path := os.Getenv("QUONFIG_GOLDEN_DUMP"); path != "" {
 		if err := os.WriteFile(path, stream, 0o600); err != nil {
 			t.Fatal(err)
@@ -614,11 +633,22 @@ func TestEvaluationGolden(t *testing.T) {
 	}
 }
 
+// TestEvaluationGoldenMergedPath runs the same corpus with every read forced
+// onto the merged-context path. Both paths must produce the pinned stream:
+// reading the global and call contexts in place is only an optimization of
+// Merge(global, call).
+func TestEvaluationGoldenMergedPath(t *testing.T) {
+	sum := sha256.Sum256(goldenRun(t, true))
+	if got := hex.EncodeToString(sum[:]); got != goldenWantHash {
+		t.Fatalf("merged-context path diverged from the golden corpus:\n  got  %s\n  want %s", got, goldenWantHash)
+	}
+}
+
 // TestEvaluationGoldenIsDeterministic guards the golden test itself: two runs
 // in one process must produce the same bytes, or the pinned hash means nothing.
 func TestEvaluationGoldenIsDeterministic(t *testing.T) {
-	a := sha256.Sum256(goldenRun(t))
-	b := sha256.Sum256(goldenRun(t))
+	a := sha256.Sum256(goldenRun(t, false))
+	b := sha256.Sum256(goldenRun(t, false))
 	if a != b {
 		t.Fatal("two golden runs in one process produced different output")
 	}
