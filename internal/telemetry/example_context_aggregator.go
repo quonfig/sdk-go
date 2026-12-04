@@ -67,27 +67,39 @@ func newExampleContextAggregator(maxExamples, maxSeen int, now func() time.Time)
 // Record stores a context example, deduplicating by grouped key within the
 // window and rate-limiting each key to once per ExampleContextSeenTTL.
 func (a *ExampleContextAggregator) Record(ctx ContextData) {
+	a.record(ctx)
+}
+
+// record is Record plus what the pre-queue dedupe needs to know: whether
+// recording a context with the same identifying values again is now a no-op
+// (settled), and until when. A zero until with settled true means for as long
+// as the aggregator lives: a context with no identifying key is never an
+// example. settled is false when a cap dropped the context, because it is
+// then recorded as soon as room frees up.
+func (a *ExampleContextAggregator) record(ctx ContextData) (until time.Time, settled bool) {
 	if !hasIdentifyingKey(ctx) {
-		return // no "key"/"trackingId" on any context: not reportable (matches sdk-node)
+		return time.Time{}, true // no "key"/"trackingId" on any context: not reportable (matches sdk-node)
 	}
 	key := contextGroupKey(ctx)
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	last, seen := a.seen[key]
 	if _, ok := a.examples[key]; ok {
-		return // already have this combination
+		// Already have this combination. It stays a no-op at least until its
+		// rate-limit entry expires; without one, promise nothing.
+		return last.Add(ExampleContextSeenTTL), seen
 	}
 	now := a.now()
-	last, seen := a.seen[key]
 	if seen && now.Sub(last) < ExampleContextSeenTTL {
-		return // sent within the last hour
+		return last.Add(ExampleContextSeenTTL), true // sent within the last hour
 	}
 	if len(a.examples) >= a.maxExamples {
-		return // cap reached: drop the new example (P6); not marked seen
+		return time.Time{}, false // cap reached: drop the new example (P6); not marked seen
 	}
 	if !seen && len(a.seen) >= a.maxSeen {
-		return // seen-map full: drop newest; not marked seen, so retried later
+		return time.Time{}, false // seen-map full: drop newest; not marked seen, so retried later
 	}
 
 	a.seen[key] = now
@@ -95,6 +107,7 @@ func (a *ExampleContextAggregator) Record(ctx ContextData) {
 		Timestamp:  now.UnixMilli(),
 		ContextSet: contextDataToExampleContextSet(ctx),
 	}
+	return now.Add(ExampleContextSeenTTL), true
 }
 
 // GetAndClear returns the current examples and resets state. Returns nil if
