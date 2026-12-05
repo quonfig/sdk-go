@@ -265,6 +265,12 @@ type Options struct {
 	// age). Test-only: no public With* accessor.
 	testTelemetryClock telemetry.Clock
 
+	// testDisableTelemetryContextDedupe, if true, makes every evaluation
+	// record its context through the telemetry queue, as before qfg-d20qz.
+	// Test-only (it lets a test compare the two paths): no public With*
+	// accessor.
+	testDisableTelemetryContextDedupe bool
+
 	// testStreamURLOverride, if non-empty, is used verbatim for the SSE stream
 	// connection instead of the URL derived from APIURLs. This is a test-only
 	// escape hatch: no public With* accessor is exposed, so production callers

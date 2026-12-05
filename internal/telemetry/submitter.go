@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"log/slog"
 	"net"
@@ -38,19 +39,30 @@ type Submitter struct {
 	exampleAggregator  *ExampleContextAggregator
 	failoverAggregator *FailoverAggregator
 
-	cfg                Config // resolved
-	instanceHash       string
-	apiKey             string
-	url                string
-	httpClient         *http.Client
-	ownsHTTPClient     bool
-	logger             *slog.Logger
-	clock              Clock
-	tq                 *transportQueue
-	runCtx             context.Context
-	abortRun           context.CancelCauseFunc
-	pending            atomic.Int64
-	procMu             sync.Mutex // serializes aggregation between the consumer and a tick
+	cfg            Config // resolved
+	instanceHash   string
+	apiKey         string
+	url            string
+	httpClient     *http.Client
+	ownsHTTPClient bool
+	logger         *slog.Logger
+	clock          Clock
+	tq             *transportQueue
+	runCtx         context.Context
+	abortRun       context.CancelCauseFunc
+	pending        atomic.Int64
+	// pendingContexts counts the queued ContextData records only. Evaluation
+	// records never touch the context aggregators or the recorded set, so
+	// they do not hold up the context dedupe.
+	pendingContexts atomic.Int64
+	procMu          sync.Mutex // serializes aggregation between the consumer and a tick
+
+	// Pre-queue context dedupe (see context_fingerprint.go). recorded is
+	// written only under procMu; ContextRecorded reads it from evaluating
+	// goroutines.
+	recorded           recordedContexts
+	fpSeedA            maphash.Seed
+	fpSeedB            maphash.Seed
 	queue              chan queueItem
 	stopCh             chan struct{}
 	consumerDone       chan struct{}
@@ -94,6 +106,11 @@ type Config struct {
 	// MaxExampleContextsSeen caps the example-context rate-limit seen-map
 	// (each context-group key sent at most once per hour).
 	MaxExampleContextsSeen int
+
+	// DisableContextDedupe turns off the pre-queue context dedupe, so every
+	// recorded context goes through the queue. It exists so tests can compare
+	// the two paths; nothing sets it in production.
+	DisableContextDedupe bool
 
 	// Clock is a test seam; nil means the wall clock.
 	Clock Clock
@@ -165,6 +182,8 @@ func NewSubmitter(cfg Config) *Submitter {
 		queue:        make(chan queueItem, queueCapacity),
 		stopCh:       make(chan struct{}),
 		consumerDone: make(chan struct{}),
+		fpSeedA:      maphash.MakeSeed(),
+		fpSeedB:      maphash.MakeSeed(),
 	}
 	if s.httpClient == nil {
 		s.httpClient = newDefaultHTTPClient(cfg.ConnectTimeout)
@@ -447,12 +466,26 @@ func (s *Submitter) RecordEvaluation(match EvalMatch) {
 }
 
 func (s *Submitter) enqueue(item queueItem) {
+	_, isContext := item.(ContextData)
 	s.pending.Add(1)
+	if isContext {
+		s.pendingContexts.Add(1)
+	}
 	select {
 	case s.queue <- item:
 	default:
-		s.pending.Add(-1) // queue full, drop
+		s.settle(item) // queue full, drop
 	}
+}
+
+// settle marks a queued record as finished. It runs after the record has
+// been aggregated (or dropped), so a reader that sees no pending contexts
+// also sees everything those contexts did to the recorded set.
+func (s *Submitter) settle(item queueItem) {
+	if _, isContext := item.(ContextData); isContext {
+		s.pendingContexts.Add(-1)
+	}
+	s.pending.Add(-1)
 }
 
 func (m EvalMatch) isValid() bool {
@@ -515,7 +548,7 @@ func (s *Submitter) consumeQueue() {
 			s.procMu.Lock()
 			s.processItem(item)
 			s.procMu.Unlock()
-			s.pending.Add(-1)
+			s.settle(item)
 		case <-s.stopCh:
 			return
 		}
@@ -529,13 +562,64 @@ func (s *Submitter) processItem(item queueItem) {
 			s.evalAggregator.Record(v)
 		}
 	case ContextData:
+		// complete/settled say whether recording this same context again is
+		// now a no-op in each aggregator; a missing aggregator always is.
+		complete, retyped := true, false
 		if s.shapeAggregator != nil {
-			s.shapeAggregator.Record(v)
+			complete, retyped = s.shapeAggregator.record(v)
 		}
+		until, settled := time.Time{}, true
 		if s.exampleAggregator != nil {
-			s.exampleAggregator.Record(v)
+			until, settled = s.exampleAggregator.record(v)
+		}
+		// A field changed type: contexts recorded with the old type are no
+		// longer no-ops (they would change it back), so forget them all.
+		if retyped {
+			s.recorded.clear()
+		}
+		if v.Fingerprint.Valid() && complete && settled && !s.cfg.DisableContextDedupe {
+			s.recorded.add(v.Fingerprint, until)
 		}
 	}
+}
+
+// NewContextFingerprinter returns a fingerprinter for one context set. Values
+// of "key" and "trackingId" are part of the fingerprint only when example
+// contexts are collected, since only the example aggregator reads them.
+func (s *Submitter) NewContextFingerprinter() ContextFingerprinter {
+	return ContextFingerprinter{
+		seedA:        s.fpSeedA,
+		seedB:        s.fpSeedB,
+		withIdentity: s.exampleAggregator != nil,
+	}
+}
+
+// ContextRecorded reports whether recording a context with this fingerprint
+// right now would change nothing, so the caller can skip RecordContext. See
+// context_fingerprint.go for why a true answer is exact.
+//
+// The order of the two reads matters. No queued context (pendingContexts ==
+// 0) means every context recorded before this call has been aggregated, and any change it
+// made to the aggregators has already removed the entries it invalidated.
+// Reading the set after that can only see entries that are true now, or
+// entries removed by a record or flush that is concurrent with this call.
+func (s *Submitter) ContextRecorded(fp ContextFingerprint) bool {
+	if !fp.valid || s.cfg.DisableContextDedupe {
+		return false
+	}
+	if s.pendingContexts.Load() != 0 {
+		return false
+	}
+	until, ok := s.recorded.lookup(fp)
+	if !ok {
+		return false
+	}
+	if until.IsZero() {
+		return true
+	}
+	// A non-zero expiry comes from the example aggregator's rate limit, so
+	// it is compared on that aggregator's clock.
+	return s.exampleAggregator != nil && s.exampleAggregator.now().Before(until)
 }
 
 // drainQueue moves every queued record into the aggregators.
@@ -552,7 +636,7 @@ func (s *Submitter) drainQueueLocked() {
 		select {
 		case item := <-s.queue:
 			s.processItem(item)
-			s.pending.Add(-1)
+			s.settle(item)
 		default:
 			return
 		}
@@ -566,6 +650,11 @@ func (s *Submitter) serializeWindow() []byte {
 	s.procMu.Lock()
 	defer s.procMu.Unlock()
 	s.drainQueueLocked()
+
+	// The flush clears the shapes, so every context has to be recorded again
+	// in the next window. Forget them before the aggregators are cleared: a
+	// reader must never find an entry for state that is already gone.
+	s.recorded.clear()
 
 	payload := TelemetryEvents{InstanceHash: s.instanceHash}
 	if s.evalAggregator != nil {

@@ -1,27 +1,78 @@
 package quonfig
 
-import evalcore "github.com/quonfig/sdk-go/v2/evalcore"
+import (
+	"sync"
 
+	evalcore "github.com/quonfig/sdk-go/v2/evalcore"
+)
+
+// runtimeEvaluator evaluates the configs of one installed store. Each install
+// builds a new store and a new evaluator together (installEnvelope), and a
+// store is never changed after it is installed.
 type runtimeEvaluator struct {
 	shared *evalcore.Evaluator
+	store  configStore
+
+	// converted caches the evalcore form of the store's configs, keyed by the
+	// *ConfigResponse the store holds. Converting a config deep-copies its
+	// rules, so doing it on every evaluation dominated the cost of a read
+	// (qfg-d20qz). Entries are added on first evaluation, only for pointers
+	// the store itself returns, so the cache cannot outgrow the store.
+	converted sync.Map // *ConfigResponse -> *convertedConfig
 }
 
-type sharedConfigStoreAdapter struct {
-	store configStore
+// convertedConfig is what the evaluator needs from a config, computed once.
+type convertedConfig struct {
+	shared            *evalcore.Config
+	hasTargetingRules bool
 }
 
 func newRuntimeEvaluator(store configStore) *runtimeEvaluator {
-	return &runtimeEvaluator{
-		shared: evalcore.NewEvaluator(&sharedConfigStoreAdapter{store: store}),
-	}
+	e := &runtimeEvaluator{store: store}
+	e.shared = evalcore.NewEvaluator(e)
+	return e
 }
 
-func (a *sharedConfigStoreAdapter) GetConfig(key string) (*evalcore.Config, bool) {
-	cfg, ok := a.store.Get(key)
+// newRuntimeEvaluatorWithSeed is newRuntimeEvaluator with a fixed random
+// source for weighted values that have no hash property (tests).
+func newRuntimeEvaluatorWithSeed(store configStore, seed int64) *runtimeEvaluator {
+	e := &runtimeEvaluator{store: store}
+	e.shared = evalcore.NewEvaluatorWithSeed(e, seed)
+	return e
+}
+
+// GetConfig implements evalcore.ConfigStoreGetter for segment lookups.
+func (e *runtimeEvaluator) GetConfig(key string) (*evalcore.Config, bool) {
+	if e.store == nil {
+		return nil, false
+	}
+	cfg, ok := e.store.Get(key)
 	if !ok {
 		return nil, false
 	}
-	return configResponseToShared(cfg), true
+	return e.convert(cfg).shared, true
+}
+
+// convert returns the cached conversion of cfg, converting it first if needed.
+// A config that is not the one this evaluator's store holds under its key is
+// converted without being cached: only store-owned configs are known to be
+// immutable and bounded in number.
+func (e *runtimeEvaluator) convert(cfg *ConfigResponse) *convertedConfig {
+	if cached, ok := e.converted.Load(cfg); ok {
+		return cached.(*convertedConfig)
+	}
+	conv := &convertedConfig{
+		shared:            configResponseToShared(cfg),
+		hasTargetingRules: hasTargetingRules(cfg),
+	}
+	if e.store == nil {
+		return conv
+	}
+	if owned, ok := e.store.Get(cfg.Key); !ok || owned != cfg {
+		return conv
+	}
+	actual, _ := e.converted.LoadOrStore(cfg, conv)
+	return actual.(*convertedConfig)
 }
 
 func (e *runtimeEvaluator) EvaluateConfigResponse(cfg *ConfigResponse, envID string, ctx *ContextSet) *EvalResult {
@@ -29,8 +80,14 @@ func (e *runtimeEvaluator) EvaluateConfigResponse(cfg *ConfigResponse, envID str
 	if ctx != nil {
 		getter = ctx
 	}
+	return e.evaluate(cfg, envID, getter)
+}
 
-	match := e.shared.EvaluateConfig(configResponseToShared(cfg), envID, getter)
+// evaluate is EvaluateConfigResponse for any context view (a ContextSet, or
+// the unmerged global-plus-call layers of layeredContext).
+func (e *runtimeEvaluator) evaluate(cfg *ConfigResponse, envID string, getter evalcore.ContextValueGetter) *EvalResult {
+	conv := e.convert(cfg)
+	match := e.shared.EvaluateConfig(conv.shared, envID, getter)
 
 	result := &EvalResult{
 		ConfigID:   cfg.ID,
@@ -56,7 +113,7 @@ func (e *runtimeEvaluator) EvaluateConfigResponse(cfg *ConfigResponse, envID str
 	switch {
 	case match.IsWeighted:
 		result.Reason = ReasonSplit
-	case len(match.Value.Type) > 0 && match.RuleIndex == 0 && !hasTargetingRules(cfg):
+	case len(match.Value.Type) > 0 && match.RuleIndex == 0 && !conv.hasTargetingRules:
 		result.Reason = ReasonStatic
 	default:
 		result.Reason = ReasonTargetingMatch

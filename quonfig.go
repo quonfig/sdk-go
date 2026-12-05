@@ -502,7 +502,7 @@ func (c *Client) Keys() []string {
 // prefer EvaluateDetails which returns the full EvaluationDetails record
 // (typed ErrorCode, Variant, FlagMetadata).
 func (c *Client) EvaluateKey(key string, ctx *ContextSet) (*Value, EvalReason, bool, error) {
-	d, err := c.resolveDetail(key, ctx)
+	d, err := c.resolveDetail(key, ctx, true)
 	found := err == nil && d.Value != nil
 	reason := d.Reason
 	// Preserve original semantics: not-found returns ReasonDefault (not
@@ -519,13 +519,16 @@ func (c *Client) EvaluateKey(key string, ctx *ContextSet) (*Value, EvalReason, b
 // This is the recommended API for OpenFeature providers and any caller that
 // needs structured evaluation metadata.
 func (c *Client) EvaluateDetails(key string, ctx *ContextSet) EvaluationDetails {
-	d, _ := c.resolveDetail(key, ctx)
+	d, _ := c.resolveDetail(key, ctx, true)
 	return d
 }
 
-// resolve looks up a config and evaluates it against the given context.
+// resolve looks up a config and evaluates it against the given context. It is
+// the typed getters' path. They use only the value and the error, so the
+// details-only fields (Variant, FlagMetadata) are not built: building them
+// allocated a map and formatted a string on every read (qfg-d20qz).
 func (c *Client) resolve(key string, ctx *ContextSet) (*Value, bool, error) {
-	d, err := c.resolveDetail(key, ctx)
+	d, err := c.resolveDetail(key, ctx, false)
 	found := err == nil && d.Value != nil
 	return d.Value, found, err
 }
@@ -539,7 +542,10 @@ func (c *Client) resolve(key string, ctx *ContextSet) (*Value, bool, error) {
 // did not anticipate) is logged and returned as a GENERAL error for that one
 // call, so the caller gets its default instead of the host process dying
 // (qfg-9dxb.1).
-func (c *Client) resolveDetail(key string, ctx *ContextSet) (details EvaluationDetails, err error) {
+//
+// wantDetails is false for callers that read only Value and the error (the
+// typed getters). Variant and FlagMetadata are then left empty.
+func (c *Client) resolveDetail(key string, ctx *ContextSet, wantDetails bool) (details EvaluationDetails, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("quonfig: evaluation of %q panicked: %v", key, r)
@@ -559,7 +565,7 @@ func (c *Client) resolveDetail(key string, ctx *ContextSet) (details EvaluationD
 			}
 		}
 	}()
-	details, err = c.resolveDetailUnsafe(key, ctx)
+	details, err = c.resolveDetailUnsafe(key, ctx, wantDetails)
 	// Hand the caller its own copy of any slice or map value. The evaluated
 	// value shares these with the installed config store, so a caller that
 	// mutated a result (sort a list, merge into a JSON object) would change
@@ -611,8 +617,21 @@ func deepCopyJSONValue(v interface{}) interface{} {
 }
 
 // resolveDetailUnsafe does the work of resolveDetail without the panic guard.
-func (c *Client) resolveDetailUnsafe(key string, ctx *ContextSet) (EvaluationDetails, error) {
-	if err := c.awaitInitialization(key); err != nil {
+func (c *Client) resolveDetailUnsafe(key string, ctx *ContextSet, wantDetails bool) (EvaluationDetails, error) {
+	// One read-lock section covers the readiness check (see Ready and
+	// awaitInitialization) and the snapshot of what this evaluation uses.
+	c.mu.RLock()
+	ready := c.transport == nil || c.initialized
+	store := c.store
+	evaluator := c.evaluator
+	resolver := c.resolver
+	envID := c.envID
+	globalContext := c.opts.GlobalContext
+	telemetry := c.telemetry
+	c.mu.RUnlock()
+
+	if !ready {
+		var err error = &notReadyError{key: key}
 		return EvaluationDetails{
 			Reason:       ReasonError,
 			ErrorCode:    errorCodeFor(err),
@@ -621,15 +640,6 @@ func (c *Client) resolveDetailUnsafe(key string, ctx *ContextSet) (EvaluationDet
 			FlagMetadata: map[string]any{},
 		}, err
 	}
-
-	c.mu.RLock()
-	store := c.store
-	evaluator := c.evaluator
-	resolver := c.resolver
-	envID := c.envID
-	globalContext := c.opts.GlobalContext
-	telemetry := c.telemetry
-	c.mu.RUnlock()
 
 	notFound := func() (EvaluationDetails, error) {
 		return EvaluationDetails{
@@ -649,16 +659,42 @@ func (c *Client) resolveDetailUnsafe(key string, ctx *ContextSet) (EvaluationDet
 		return notFound()
 	}
 
-	mergedCtx := Merge(globalContext, ctx)
+	// The evaluation context is the call context layered over the global one.
+	// The SDK's own evaluator can read the two layers in place. A merged
+	// ContextSet is built only when something needs a real one: an evaluator
+	// or resolver that is not the SDK's own, or telemetry recording a context
+	// it has not already taken in.
+	rtEvaluator, ownEvaluator := evaluator.(*runtimeEvaluator)
+	_, ownResolver := resolver.(*runtimeResolver)
+	layered := ownEvaluator && (resolver == nil || ownResolver)
 
-	// Record context for telemetry (before evaluation, same as old sdk-go)
+	// Record context for telemetry (before evaluation, same as old sdk-go),
+	// unless recording it would change nothing (see contextRecorded).
+	var contextFP contextFingerprint
+	recordContext := false
 	if telemetry != nil {
-		telemetry.RecordContext(mergedCtx)
+		var recorded bool
+		contextFP, recorded = telemetry.contextRecorded(globalContext, ctx)
+		recordContext = !recorded
+	}
+
+	var mergedCtx *ContextSet
+	if !layered || recordContext {
+		mergedCtx = Merge(globalContext, ctx)
+		layered = false
+	}
+	if recordContext {
+		telemetry.recordContext(mergedCtx, contextFP)
 	}
 
 	// If we have an evaluator, use it for full rule evaluation with context.
 	if evaluator != nil {
-		evalResult := evaluator.EvaluateConfigResponse(cfg, envID, mergedCtx)
+		var evalResult *EvalResult
+		if layered {
+			evalResult = rtEvaluator.evaluate(cfg, envID, contextView(globalContext, ctx))
+		} else {
+			evalResult = evaluator.EvaluateConfigResponse(cfg, envID, mergedCtx)
+		}
 		if evalResult != nil && evalResult.MissingHashProperty != "" {
 			c.warnHashPropertyMissing(key, evalResult.MissingHashProperty)
 		}
@@ -666,6 +702,9 @@ func (c *Client) resolveDetailUnsafe(key string, ctx *ContextSet) (EvaluationDet
 		if evalResult == nil || !evalResult.IsMatch || evalResult.Value == nil {
 			if telemetry != nil && evalResult != nil {
 				telemetry.RecordEvaluation(evalResult, nil)
+			}
+			if !wantDetails {
+				return EvaluationDetails{Reason: ReasonDefault}, nil
 			}
 			return EvaluationDetails{
 				Reason:       ReasonDefault,
@@ -677,11 +716,16 @@ func (c *Client) resolveDetailUnsafe(key string, ctx *ContextSet) (EvaluationDet
 		// Pass through the resolver if available (handles ENV_VAR, decryption).
 		value := evalResult.Value
 		if resolver != nil {
+			// mergedCtx is nil on the layered path. That path is taken only
+			// with the SDK's own resolver, which does not read the context.
 			resolved, err := resolver.ResolveValue(evalResult.Value, cfg.Key, cfg.ValueType, envID, mergedCtx)
 			if telemetry != nil {
 				telemetry.RecordEvaluation(evalResult, resolved)
 			}
 			if err != nil {
+				if !wantDetails {
+					return EvaluationDetails{Reason: ReasonError}, err
+				}
 				return EvaluationDetails{
 					Reason:       ReasonError,
 					ErrorCode:    errorCodeFor(err),
@@ -693,6 +737,9 @@ func (c *Client) resolveDetailUnsafe(key string, ctx *ContextSet) (EvaluationDet
 			value = resolved
 		} else if telemetry != nil {
 			telemetry.RecordEvaluation(evalResult, nil)
+		}
+		if !wantDetails {
+			return EvaluationDetails{Value: value, Reason: evalResult.Reason}, nil
 		}
 		return EvaluationDetails{
 			Value:        value,

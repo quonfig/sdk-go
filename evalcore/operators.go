@@ -62,6 +62,11 @@ func EvaluateCriterion(contextValue interface{}, contextExists bool, criterion C
 		if contextExists && matchValue != nil {
 			matchStrings := matchValue.StringListValue()
 			if matchStrings != nil {
+				// A plain string is the common case; toStringSlice would
+				// allocate a one-element slice to hold it.
+				if cv, ok := contextValue.(string); ok {
+					return stringInSlice(cv, matchStrings) == (criterion.Operator == OpPropIsOneOf)
+				}
 				contextStrings := toStringSlice(contextValue)
 				matchFound := false
 				for _, cv := range contextStrings {

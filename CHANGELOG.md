@@ -2,6 +2,25 @@
 
 All notable changes to the Quonfig Go SDK are documented here.
 
+## Unreleased
+
+### Performance
+
+- Evaluations do less work per call. On an M1 Max, a log-level lookup with a
+  five-rule config dropped from about 1.4µs and 32 allocations to about 0.55µs
+  and 13 (2.3µs to 0.9µs with context telemetry on). No public API or
+  evaluation result changed; a seeded 20,000-case golden corpus pins the
+  outputs (qfg-d20qz).
+  - A config is converted to its evaluation form once per install, not once
+    per evaluation.
+  - The global and per-call contexts are read in place instead of being merged
+    into a new `ContextSet` for each evaluation.
+  - Typed getters (`GetStringValue`, `FeatureIsOn`, ...) no longer build the
+    flag metadata that only `EvaluateDetails` returns.
+  - Context telemetry skips the queue when the same context was already
+    recorded in the current window and recording it again would change
+    nothing. The posted telemetry is the same.
+
 ## 2.2.0 - 2026-11-30
 
 qf1 secrets (qfg-8seuf.9; spec `project/plans/secrets-qf1-spec.md`).

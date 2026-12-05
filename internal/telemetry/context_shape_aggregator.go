@@ -8,6 +8,10 @@ import (
 type ContextData struct {
 	// Contexts maps context name -> property name -> property value.
 	Contexts map[string]map[string]interface{}
+
+	// Fingerprint, when valid, identifies this context set for the pre-queue
+	// dedupe (see context_fingerprint.go). The zero value opts out.
+	Fingerprint ContextFingerprint
 }
 
 // ContextShapeAggregator tracks the field types seen in evaluation contexts.
@@ -38,18 +42,36 @@ func NewContextShapeAggregatorWithCap(maxFields int) *ContextShapeAggregator {
 
 // Record observes a context set and records its field types.
 func (a *ContextShapeAggregator) Record(ctx ContextData) {
+	a.record(ctx)
+}
+
+// record is Record plus what the pre-queue dedupe needs to know:
+//
+//   - complete: every field of ctx is now stored with ctx's type (the cap
+//     dropped nothing), so recording an identical context again changes
+//     nothing until the shapes are cleared or a field changes type.
+//   - retyped: a field that was already stored changed type. Contexts recorded
+//     earlier with the old type would now change it back, so they are no
+//     longer no-ops.
+func (a *ContextShapeAggregator) record(ctx ContextData) (complete, retyped bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	complete = true
 	for name, props := range ctx.Contexts {
 		fields, ok := a.shapes[name]
 		if !ok && a.fields < a.maxFields {
 			fields = make(map[string]int)
 			a.shapes[name] = fields
 		}
+		if fields == nil && len(props) == 0 {
+			complete = false // cap reached: the context name itself was not stored
+		}
 		for field, value := range props {
-			if _, ok := fields[field]; !ok {
+			previous, known := fields[field]
+			if !known {
 				if a.fields >= a.maxFields {
+					complete = false
 					continue // cap reached: drop the new field (P6)
 				}
 				if fields == nil {
@@ -58,9 +80,14 @@ func (a *ContextShapeAggregator) Record(ctx ContextData) {
 				}
 				a.fields++
 			}
-			fields[field] = inferFieldType(value)
+			fieldType := inferFieldType(value)
+			if known && previous != fieldType {
+				retyped = true
+			}
+			fields[field] = fieldType
 		}
 	}
+	return complete, retyped
 }
 
 // GetAndClear returns the current shapes and resets state. Returns nil if empty.
