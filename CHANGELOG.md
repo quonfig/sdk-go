@@ -2,7 +2,7 @@
 
 All notable changes to the Quonfig Go SDK are documented here.
 
-## Unreleased
+## 2.2.1 - 2026-12-09
 
 ### Performance
 
