@@ -104,7 +104,7 @@ func TestGoldenCorpusV1(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	zr, err := gzip.NewReader(f)
 	if err != nil {
 		t.Fatal(err)
@@ -154,15 +154,21 @@ func TestGoldenCorpusV1(t *testing.T) {
 		}
 	}()
 
-	var dump io.Writer = io.Discard
+	dump := io.Discard
 	if dumpPath != "" {
 		df, err := os.Create(dumpPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer df.Close()
 		bw := bufio.NewWriter(df)
-		defer bw.Flush()
+		defer func() {
+			if err := bw.Flush(); err != nil {
+				t.Errorf("flush %s: %v", dumpPath, err)
+			}
+			if err := df.Close(); err != nil {
+				t.Errorf("close %s: %v", dumpPath, err)
+			}
+		}()
 		dump = bw
 	}
 	hash := sha256.New()

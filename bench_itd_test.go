@@ -101,7 +101,11 @@ func TestITDBenchRunner(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer of.Close()
+		defer func() {
+			if err := of.Close(); err != nil {
+				t.Errorf("close %s: %v", outPath, err)
+			}
+		}()
 		out = of
 	}
 
