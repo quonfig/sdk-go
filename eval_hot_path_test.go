@@ -331,13 +331,6 @@ func logLevelEnvelope() *ConfigEnvelope {
 	}
 }
 
-func logLevelClient(t testing.TB) *Client {
-	c := hotPathClient(t, WithGlobalContext(
-		NewContextSet().WithNamedContextValues("app", map[string]interface{}{"key": "api", "role": "primary"})))
-	c.installEnvelope(logLevelEnvelope(), -1)
-	return c
-}
-
 var logLevelRequests = []struct {
 	name, method, route string
 	status              int
@@ -348,6 +341,41 @@ var logLevelRequests = []struct {
 	{"configs200_catchAll", "GET", "configs", 200},
 }
 
+// logLevelEnvelope and logLevelRequests stay for the context-telemetry dedupe
+// tests (telemetry_context_dedupe_test.go). The allocation guard and the
+// benchmark below read the same document from integration-test-data bench/
+// (scenario log-level) instead.
+
+// logLevelBenchClient loads integration-test-data bench/workspace through the
+// public datadir loader with the log-level scenario's global context, and
+// returns it with the scenario. Telemetry is off (no SDK key), as it was for
+// the inline envelope these replace.
+func logLevelBenchClient(t testing.TB) (*Client, benchScenario) {
+	t.Helper()
+	f, workspace := loadBenchScenarios(t)
+	sc := f.scenario(t, "log-level")
+	c := hotPathClient(t,
+		WithDataDir(workspace),
+		WithEnvironment(f.Environment),
+		WithGlobalContext(benchContextSet(sc.GlobalContext)),
+		WithQuonfigUserContext(false),
+	)
+	for _, bc := range sc.Cases {
+		ctx := benchContextSet(bc.Context)
+		reads := 1
+		if len(bc.Expected.OneOf) > 0 {
+			reads = 200
+		}
+		for i := 0; i < reads; i++ {
+			v, ok, err := c.GetStringValue(sc.Key, ctx)
+			if !benchExpectedOK(bc, v, ok, err) {
+				t.Fatalf("log-level case %s: read = %q %v %v, want %+v", bc.ID, v, ok, err, bc.Expected)
+			}
+		}
+	}
+	return c, sc
+}
+
 // TestLogLevelLookupAllocations keeps the hot path from quietly regressing.
 // Before qfg-d20qz one of these reads cost 23 to 27 allocations with the
 // context already built (31 to 35 including it). The ceilings sit just above
@@ -356,44 +384,41 @@ func TestLogLevelLookupAllocations(t *testing.T) {
 	if raceEnabled {
 		t.Skip("allocation counts are not meaningful under the race detector")
 	}
-	c := logLevelClient(t)
-	for _, req := range logLevelRequests {
-		ctx := NewContextSet().WithNamedContextValues("request", map[string]interface{}{
-			"status": req.status, "method": req.method, "route": req.route,
-		})
+	c, sc := logLevelBenchClient(t)
+	if len(sc.Cases) != 4 {
+		t.Fatalf("log-level scenario has %d cases, want 4 (a-d)", len(sc.Cases))
+	}
+	for _, bc := range sc.Cases {
+		ctx := benchContextSet(bc.Context)
 		allocs := testing.AllocsPerRun(200, func() {
-			if _, ok, err := c.GetStringValue("log-level.app", ctx); err != nil || !ok {
+			if _, ok, err := c.GetStringValue(sc.Key, ctx); err != nil || !ok {
 				t.Fatalf("read failed: %v %v", ok, err)
 			}
 		})
 		const ceiling = 8
 		if allocs > ceiling {
-			t.Errorf("%s: %.0f allocations per read, want at most %d", req.name, allocs, ceiling)
+			t.Errorf("case %s: %.0f allocations per read, want at most %d", bc.ID, allocs, ceiling)
 		}
-		t.Logf("%s: %.0f allocations per read", req.name, allocs)
+		t.Logf("case %s: %.0f allocations per read", bc.ID, allocs)
 	}
 }
 
 func BenchmarkLogLevelLookup(b *testing.B) {
-	c := logLevelClient(b)
-	for _, req := range logLevelRequests {
-		b.Run(req.name, func(b *testing.B) {
+	c, sc := logLevelBenchClient(b)
+	for _, bc := range sc.Cases {
+		build := benchContextBuilder(bc.Context)
+		b.Run(bc.ID, func(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
 				// The context is built per call, as a request middleware does.
-				ctx := NewContextSet().WithNamedContextValues("request", map[string]interface{}{
-					"status": req.status, "method": req.method, "route": req.route,
-				})
-				_, _, _ = c.GetStringValue("log-level.app", ctx)
+				_, _, _ = c.GetStringValue(sc.Key, build())
 			}
 		})
-		b.Run(req.name+"/contextReused", func(b *testing.B) {
-			ctx := NewContextSet().WithNamedContextValues("request", map[string]interface{}{
-				"status": req.status, "method": req.method, "route": req.route,
-			})
+		b.Run(bc.ID+"/contextReused", func(b *testing.B) {
+			ctx := build()
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
-				_, _, _ = c.GetStringValue("log-level.app", ctx)
+				_, _, _ = c.GetStringValue(sc.Key, ctx)
 			}
 		})
 	}

@@ -2,6 +2,27 @@
 
 All notable changes to the Quonfig Go SDK are documented here.
 
+## Unreleased
+
+### Tests
+
+- Tests and tooling only; no library code changed (qfg-hcu43.1, qfg-hcu43.2).
+- CI pins integration-test-data at `v2026.12.09` (adds `bench/` and
+  `corpus/golden-v1/`; nothing under `tests/` or `data/` changed).
+- `TestGoldenCorpusV1` replays the shared golden corpus
+  (`corpus/golden-v1`, 20,000 cases, 160,000 reads) through the public client
+  with telemetry at default settings posting to a local sink, and pins the
+  SHA-256 of this SDK's canonical output stream (produced on v2.2.1). It also
+  compares every read with the corpus's expected outputs and logs the
+  differences (report only). `QUONFIG_GOLDEN_V1_DUMP` and
+  `QUONFIG_GOLDEN_V1_REPORT` write the stream and the report to files.
+- `scripts/bench.sh` runs the canonical benchmark workload from
+  integration-test-data `bench/` and prints the JSON lines its README
+  defines. It is not a CI gate.
+- `BenchmarkLogLevelLookup` and `TestLogLevelLookupAllocations` read the
+  log-level scenario from integration-test-data `bench/` instead of an inline
+  envelope; the allocation ceiling is unchanged.
+
 ## 2.2.1 - 2026-12-09
 
 ### Performance
