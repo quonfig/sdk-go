@@ -206,20 +206,6 @@ func TestGet_DecryptsTheEnvironmentScopedValueOfAQf1SecretOnASecondKeyset(t *tes
 	assert.Equal(t, want, got)
 }
 
-// a qf1 secret shadows a document with the same key in configs
-func TestGet_AQf1SecretShadowsADocumentWithTheSameKeyInConfigs(t *testing.T) {
-	t.Setenv("QUONFIG_KEYSET", qf1TestKeyset("QUONFIG_KEYSET/1"))
-	t.Setenv("QUONFIG_KEYSETX", qf1TestKeyset("QUONFIG_KEYSET_TEST/1"))
-	t.Setenv("QUONFIG_KEYSET_TEST", qf1TestKeyset("QUONFIG_KEYSET_TEST/1"))
-	t.Setenv("QUONFIG_KEYSET_TEST_PROD", qf1TestKeyset("QUONFIG_KEYSET_TEST_PROD/new", "QUONFIG_KEYSET_TEST_PROD/old"))
-	c := mustPublicClient(t)
-	got, ok, err := c.GetStringValue("qf1.secret.shadowed", nil)
-	require.NoError(t, err)
-	require.True(t, ok, "%q found no value", "qf1.secret.shadowed")
-	want := "hello"
-	assert.Equal(t, want, got)
-}
-
 // qf1 secret on a keyset the environment does not hold returns the default
 func TestGet_Qf1SecretOnAKeysetTheEnvironmentDoesNotHoldReturnsTheDefault(t *testing.T) {
 	t.Setenv("QUONFIG_KEYSET", qf1TestKeyset("QUONFIG_KEYSET/1"))
@@ -335,25 +321,6 @@ func TestGet_Qf1SecretWhoseEphemeralKeyGivesAnAllZeroSharedSecretIsRefused(t *te
 	}
 	want := "DEFAULT"
 	assert.Equal(t, want, got)
-}
-
-// a value that still carries decryptWith returns the default
-func TestGet_AValueThatStillCarriesDecryptWithReturnsTheDefault(t *testing.T) {
-	c := mustPublicClient(t)
-	got, ok, _ := c.GetStringValue("qf1.legacy.decrypt.with", nil)
-	if !ok {
-		got = "DEFAULT"
-	}
-	want := "DEFAULT"
-	assert.Equal(t, want, got)
-}
-
-// a value that still carries decryptWith with no default returns nil
-func TestGet_AValueThatStillCarriesDecryptWithWithNoDefaultReturnsNil(t *testing.T) {
-	c := mustPublicClient(t)
-	got, ok, _ := c.GetStringValue("qf1.legacy.decrypt.with", nil)
-	assert.False(t, ok, "%q must have no value", "qf1.legacy.decrypt.with")
-	assert.Zero(t, got)
 }
 
 // duration 200 ms

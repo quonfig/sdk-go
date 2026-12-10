@@ -26,15 +26,18 @@ import (
 // warning is written to one stream. The SHA-256 of that stream is pinned
 // below.
 //
-// The pinned hash was produced by v2.2.0 (commit 873e718), before the
-// evaluation hot path was reworked. A change in the hash means some
+// The hash was first produced by v2.2.0 (commit 873e718), before the
+// evaluation hot path was reworked. v3 re-pinned it when decryptWith was
+// removed: the only cases that moved are the generated values carrying
+// decryptWith, which used to fail unable_to_decrypt and now evaluate as
+// ordinary values (the field is unknown and ignored). A change in the hash means some
 // observable evaluation behavior changed. If that is intended, set
 // QUONFIG_GOLDEN_DUMP=/some/file on the old and the new commit, diff the two
 // files to see exactly which cases moved, and then update the hash.
 const (
 	goldenSeed     = 20261204
 	goldenCases    = 20000
-	goldenWantHash = "58703653dc240d8b2d12ab5624e86ea876147c520c4581fac4ae54b7dc8e2aff"
+	goldenWantHash = "0f582fe2efce39bb914a1063d8e7fd48b5ccb12318c51ad712f4c493be1475aa"
 )
 
 var goldenOperators = []string{
@@ -225,6 +228,7 @@ func (g *goldenGen) value(vt string, depth int) map[string]interface{} {
 		out["confidential"] = true
 	}
 	if g.chance(0.02) {
+		// A retired field: since v3 it is an unknown member, ignored on read.
 		out["decryptWith"] = "some.key"
 	}
 	return out
@@ -475,7 +479,7 @@ func goldenValue(v *Value) string {
 	if v == nil {
 		return "<nil>"
 	}
-	return fmt.Sprintf("%s|%T|%s|conf=%v|dw=%q", v.Type, v.Value, goldenJSON(v.Value), v.Confidential, v.DecryptWith)
+	return fmt.Sprintf("%s|%T|%s|conf=%v", v.Type, v.Value, goldenJSON(v.Value), v.Confidential)
 }
 
 func goldenErr(err error) string {

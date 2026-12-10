@@ -54,7 +54,9 @@ jobs:
           # Same tag as test.yaml and the chaos workflows; enforced by
           # scripts/check-itd-refs.sh (one ITD tag per repo).
           # v2026.12.09 adds bench/ and corpus/golden-v1/ (qfg-hcu43).
-          ref: v2026.12.09
+          # v2026.12.10 drops the decryptWith cases, adds qf1 future-entry vectors
+          # and pre-ready getter cases (SDK 3.0 wave, qfg-8seuf.29).
+          ref: v2026.12.10
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
         with:

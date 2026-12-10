@@ -4,10 +4,53 @@ All notable changes to the Quonfig Go SDK are documented here.
 
 ## Unreleased
 
+v3.0.0 (qfg-8seuf.29.7). The module path is now `github.com/quonfig/sdk-go/v3`.
+
+### BREAKING
+
+- Module path `github.com/quonfig/sdk-go/v2` is now
+  `github.com/quonfig/sdk-go/v3` (Go semantic import versioning).
+- The old `decryptWith` secrets format is gone. `Value.DecryptWith` and
+  `evalcore.Value.DecryptWith` are removed. The SDK no longer rejects a value
+  that carries `decryptWith`: the field is now unknown and ignored like any
+  other unknown field, so such a value is read as its stored value. qf1
+  (`qf1:<KEYSET>:<fingerprint>:<payload>` in `secrets/`) is the only secrets
+  format. `ErrUnableToDecrypt` no longer covers `decryptWith` values.
+
+### Added
+
+- The keyset env var may hold private keys of a later format (qf2 runway,
+  qf1 spec 6.2 step 4, qfg-0wbpl.4). An entry matching
+  `qfN-priv-<base64url>` with N >= 2 is skipped, not an error, and the client
+  logs one WARN per parse naming the keyset and each skipped entry's position
+  and version prefix (never the key). The qf1 entries keep working. A keyset
+  that holds only later-format entries is present with no qf1 key, so a qf1
+  value on it fails `qf1 key_not_held`. Any other malformed entry still makes
+  the keyset `keyset_invalid`. v3.0.0 is the first sdk-go release safe to
+  hold a qf2 key.
+
+### UPGRADE to v3
+
+1. Change every import from `github.com/quonfig/sdk-go/v2` to
+   `github.com/quonfig/sdk-go/v3` and run `go get github.com/quonfig/sdk-go/v3`
+   and `go mod tidy`.
+2. Remove any use of `Value.DecryptWith` (it was deprecated in 2.2.0 and
+   always empty for working secrets).
+3. If a workspace still stores a `decryptWith` value, move it to `secrets/`
+   with the `qfg` CLI first: v3 reads such a value as its stored string
+   instead of failing it.
+
 ### Tests
 
+- CI pins integration-test-data at `v2026.12.10` (drops the `decryptWith`
+  cases, adds the qf1 future-entry vectors and pre-ready getter cases); the
+  generated fixtures are regenerated from it. `scripts/generate-fixtures.sh`
+  runs the generator and moves its sdk-go import to `/v3`, until the
+  generator learns the module path.
+- The evaluation golden hash is re-pinned: the only cases that moved are the
+  generated values carrying `decryptWith`.
 - Tests and tooling only; no library code changed (qfg-hcu43.1, qfg-hcu43.2).
-- CI pins integration-test-data at `v2026.12.09` (adds `bench/` and
+- CI pinned integration-test-data at `v2026.12.09` (adds `bench/` and
   `corpus/golden-v1/`; nothing under `tests/` or `data/` changed).
 - `TestGoldenCorpusV1` replays the shared golden corpus
   (`corpus/golden-v1`, 20,000 cases, 160,000 reads) through the public client

@@ -140,7 +140,7 @@ func TestValueUnmarshalWeightedValues(t *testing.T) {
 }
 
 func TestValueUnmarshalConfidential(t *testing.T) {
-	raw := `{"type":"string","value":"secret","confidential":true,"decryptWith":"key-123"}`
+	raw := `{"type":"string","value":"secret","confidential":true}`
 	var v Value
 	if err := json.Unmarshal([]byte(raw), &v); err != nil {
 		t.Fatal(err)
@@ -148,8 +148,23 @@ func TestValueUnmarshalConfidential(t *testing.T) {
 	if !v.Confidential {
 		t.Error("expected confidential=true")
 	}
-	if v.DecryptWith != "key-123" {
-		t.Errorf("expected decryptWith=key-123, got %s", v.DecryptWith)
+}
+
+// A value member this SDK does not know (such as the retired decryptWith,
+// of any JSON type) is ignored like any other unknown field.
+func TestValueUnmarshalIgnoresUnknownFields(t *testing.T) {
+	for _, raw := range []string{
+		`{"type":"string","value":"v","decryptWith":"key-123"}`,
+		`{"type":"string","value":"v","decryptWith":42}`,
+		`{"type":"string","value":"v","somethingNew":{"a":1}}`,
+	} {
+		var v Value
+		if err := json.Unmarshal([]byte(raw), &v); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if v.Type != ValueTypeString || v.Value != "v" {
+			t.Fatalf("%s: got %+v", raw, v)
+		}
 	}
 }
 

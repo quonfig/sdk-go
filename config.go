@@ -52,13 +52,6 @@ type Value struct {
 	Type         ValueType   `json:"type"`
 	Value        interface{} `json:"value"`
 	Confidential bool        `json:"confidential,omitempty"`
-	// DecryptWith is the key config of the old (pre-qf1) secrets format.
-	//
-	// Deprecated: the SDK no longer reads decryptWith values. Any value that
-	// carries one fails with ErrUnableToDecrypt (qf1 spec 13.3 R1); secrets
-	// now live in the workspace's secrets/ directory as qf1 values. The field
-	// is still decoded so such values can be recognized and refused.
-	DecryptWith string `json:"decryptWith,omitempty"`
 }
 
 // BoolValue returns the value as bool, or false.
@@ -148,14 +141,12 @@ func (v *Value) UnmarshalJSON(data []byte) error {
 		Type         ValueType       `json:"type"`
 		Value        json.RawMessage `json:"value"`
 		Confidential bool            `json:"confidential,omitempty"`
-		DecryptWith  string          `json:"decryptWith,omitempty"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	v.Type = raw.Type
 	v.Confidential = raw.Confidential
-	v.DecryptWith = raw.DecryptWith
 
 	if raw.Value == nil || string(raw.Value) == "null" {
 		return nil

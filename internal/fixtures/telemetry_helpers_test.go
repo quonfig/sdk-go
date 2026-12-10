@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	quonfig "github.com/quonfig/sdk-go/v2"
+	quonfig "github.com/quonfig/sdk-go/v3"
 )
 
 // telemetryContextProbeKey is the config a context-telemetry case evaluates

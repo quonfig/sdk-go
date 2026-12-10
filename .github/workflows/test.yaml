@@ -32,7 +32,9 @@ jobs:
           # adopting new test cases. See integration-test-data/RELEASING.md.
           # v2026.12.09 adds bench/ and corpus/golden-v1/ (qfg-hcu43); qf1 secrets
           # (qfg-8seuf.9) came in v2026.11.30.
-          ref: v2026.12.09
+          # v2026.12.10 drops the decryptWith cases, adds qf1 future-entry vectors
+          # and pre-ready getter cases (SDK 3.0 wave, qfg-8seuf.29).
+          ref: v2026.12.10
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
         with:
@@ -86,14 +88,15 @@ jobs:
       # isn't regenerated here would leave these tests stale while CI stayed
       # green against the old copy. Regenerate from the pinned tag and fail if
       # anything differs from what is committed (the Go generator emits
-      # gofmt-clean code, so no format pass is needed).
+      # gofmt-clean code, so no format pass is needed). The script also moves
+      # the generated sdk-go import to this module's major version (/v3).
       - name: Check generated integration tests are in sync
         if: matrix.go-version == '1.26'
         working-directory: sdk-go
         run: |
-          (cd ../integration-test-data/generators && npm ci && npm run generate -- --target=go)
+          scripts/generate-fixtures.sh
           git diff --exit-code internal/fixtures/ \
-            || { echo "::error::Generated integration tests are out of sync with integration-test-data. Run 'npm run generate -- --target=go' in integration-test-data/generators and commit the result."; exit 1; }
+            || { echo "::error::Generated integration tests are out of sync with integration-test-data. Run scripts/generate-fixtures.sh and commit the result."; exit 1; }
 
       - name: Test
         working-directory: sdk-go

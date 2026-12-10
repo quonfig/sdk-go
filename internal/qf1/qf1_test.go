@@ -81,13 +81,14 @@ type negativeCase struct {
 }
 
 type keyEntryCase struct {
-	Name                 string   `json:"name"`
-	Kind                 string   `json:"kind"`
-	Input                string   `json:"input"`
-	Keyset               string   `json:"keyset"`
-	ExpectedHex          *string  `json:"expectedHex"`
-	ExpectedFingerprints []string `json:"expectedFingerprints"`
-	ExpectedError        string   `json:"expectedError"`
+	Name                 string         `json:"name"`
+	Kind                 string         `json:"kind"`
+	Input                string         `json:"input"`
+	Keyset               string         `json:"keyset"`
+	ExpectedHex          *string        `json:"expectedHex"`
+	ExpectedFingerprints []string       `json:"expectedFingerprints"`
+	ExpectedSkipped      []SkippedEntry `json:"expectedSkipped"`
+	ExpectedError        string         `json:"expectedError"`
 }
 
 type vectors struct {
@@ -527,6 +528,9 @@ func TestKeyEntryCases(t *testing.T) {
 				if got := ks.Fingerprints(); strings.Join(got, ",") != strings.Join(want, ",") {
 					t.Fatalf("fingerprints %v, want %v", got, want)
 				}
+				if got := ks.Skipped(); fmt.Sprint(got) != fmt.Sprint(c.ExpectedSkipped) {
+					t.Fatalf("skipped %v, want %v", got, c.ExpectedSkipped)
+				}
 			})
 		case "publicKeyEntry":
 			// A reader never parses public key entries: it derives public keys
@@ -956,5 +960,72 @@ func TestReaderKeysetUnsetAfterSet(t *testing.T) {
 	mu.Unlock()
 	if _, err := r.Decrypt(c.Ciphertext); classOf(err) != KeysetMissing {
 		t.Fatalf("after unset: %v, want keyset_missing", err)
+	}
+}
+
+// TestSkippedFutureEntryWarnsOncePerParse covers spec 6.2 step 4 and 9.2: a
+// parse that skips future-version entries emits ONE warning naming the
+// keyset and each skipped entry's position and version prefix, never any
+// part of the entry body; a cached parse does not warn again.
+func TestSkippedFutureEntryWarnsOncePerParse(t *testing.T) {
+	v := loadVectors(t)
+	var c *keyEntryCase
+	for i := range v.KeyEntryCases {
+		if len(v.KeyEntryCases[i].ExpectedSkipped) > 1 && len(v.KeyEntryCases[i].ExpectedFingerprints) > 0 {
+			c = &v.KeyEntryCases[i]
+			break
+		}
+	}
+	if c == nil {
+		t.Fatal("no keyEntryCases vector with several skipped entries and a qf1 key")
+	}
+	var dc *decryptOnlyCase
+	for i := range v.DecryptOnly {
+		if v.DecryptOnly[i].Env[c.Keyset] != "" && strings.Contains(v.DecryptOnly[i].Name, "future") {
+			dc = &v.DecryptOnly[i]
+			break
+		}
+	}
+	if dc == nil {
+		t.Fatal("no decryptOnly vector with a future entry")
+	}
+	env := map[string]string{}
+	for k, val := range dc.Env {
+		env[k] = val
+	}
+	env[c.Keyset] = c.Input
+	var warnings []string
+	r := NewReaderWithWarn(mapLookup(env), func(msg string) { warnings = append(warnings, msg) })
+	for i := 0; i < 3; i++ {
+		got, err := r.Decrypt(dc.Ciphertext)
+		if err != nil || got != dc.Plaintext {
+			t.Fatalf("read %d: %q %v", i, got, err)
+		}
+	}
+	if len(warnings) != 1 {
+		t.Fatalf("got %d warnings, want 1: %q", len(warnings), warnings)
+	}
+	w := warnings[0]
+	if !strings.Contains(w, c.Keyset) {
+		t.Fatalf("warning %q does not name keyset %s", w, c.Keyset)
+	}
+	for _, s := range c.ExpectedSkipped {
+		if !strings.Contains(w, fmt.Sprintf("entry %d (%s)", s.Position, s.Version)) {
+			t.Fatalf("warning %q does not name entry %d (%s)", w, s.Position, s.Version)
+		}
+	}
+	for _, piece := range strings.Split(c.Input, ",") {
+		piece = strings.Trim(piece, envTrimSet)
+		if _, body, ok := strings.Cut(piece, "-priv-"); ok && strings.Contains(w, body[:8]) {
+			t.Fatalf("warning %q leaks part of an entry body", w)
+		}
+	}
+	// No skipped entries: no warning.
+	warnings = nil
+	if _, err := NewReaderWithWarn(mapLookup(v.PositiveEnv), func(msg string) { warnings = append(warnings, msg) }).Decrypt(v.Positive[0].Ciphertext); err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings %q", warnings)
 	}
 }

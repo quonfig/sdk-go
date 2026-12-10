@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/quonfig/sdk-go/v2/internal/qf1"
-	"github.com/quonfig/sdk-go/v2/internal/version"
+	"github.com/quonfig/sdk-go/v3/internal/qf1"
+	"github.com/quonfig/sdk-go/v3/internal/version"
 )
 
 // ErrNotFound is returned when a config key does not exist.
@@ -30,8 +30,7 @@ var ErrUnableToCoerce = errors.New("unable_to_coerce_env_var")
 
 // ErrUnableToDecrypt is returned when a value cannot be decrypted: a qf1
 // secret whose keyset env var is missing or invalid, whose key this runtime
-// does not hold, or that fails to parse or authenticate, and any value that
-// still carries the old decryptWith format, which this SDK no longer reads.
+// does not hold, or that fails to parse or authenticate.
 //
 // Detect it with errors.Is(err, ErrUnableToDecrypt); that is the stable
 // contract. The message reads
@@ -40,11 +39,10 @@ var ErrUnableToCoerce = errors.New("unable_to_coerce_env_var")
 //
 // for a qf1 failure (class is one of the qf1 spec's reader classes, such as
 // keyset_missing or key_not_held; the detail names the keyset and the
-// fingerprints, never key material or the value), or names decryptWith for an
-// old-format value. The text is for people, not for matching. A qf1 failure
-// wraps two errors (ErrUnableToDecrypt and the qf1 error), so errors.Unwrap
-// returns nil for it; the decryptWith and non-string-secret errors wrap only
-// ErrUnableToDecrypt. Use errors.Is, which works for all of them.
+// fingerprints, never key material or the value). The text is for people,
+// not for matching. A qf1 failure wraps two errors (ErrUnableToDecrypt and
+// the qf1 error), so errors.Unwrap returns nil for it; the non-string-secret
+// error wraps only ErrUnableToDecrypt. Use errors.Is, which works for all of them.
 var ErrUnableToDecrypt = errors.New("unable_to_decrypt")
 
 // ErrTypeMismatch is returned by a typed getter when the config's value is not
@@ -54,12 +52,18 @@ var ErrUnableToDecrypt = errors.New("unable_to_decrypt")
 var ErrTypeMismatch = errors.New("type_mismatch")
 
 // newSecretsReader returns the qf1 reader for a client whose env lookup is
-// lookup (nil means the process environment).
-func newSecretsReader(lookup EnvLookupFunc) *qf1.Reader {
+// lookup (nil means the process environment). logger receives the one
+// warning a keyset parse emits when it skips future-version private entries
+// (qf2-priv-... and later, spec 6.2 step 4); it may be nil.
+func newSecretsReader(lookup EnvLookupFunc, logger *slog.Logger) *qf1.Reader {
 	if lookup == nil {
 		lookup = os.LookupEnv
 	}
-	return qf1.NewReader(qf1.LookupFunc(lookup))
+	var warn func(string)
+	if logger != nil {
+		warn = func(msg string) { logger.Warn("quonfig: " + msg) }
+	}
+	return qf1.NewReaderWithWarn(qf1.LookupFunc(lookup), warn)
 }
 
 // configStore is a minimal interface for looking up configs by key.
@@ -240,7 +244,7 @@ func NewClient(opts ...Option) (*Client, error) {
 		closeCh:            make(chan struct{}),
 		resolvedFromIndex:  -1,
 		sseStreamIndex:     -1,
-		secrets:            newSecretsReader(o.EnvLookup),
+		secrets:            newSecretsReader(o.EnvLookup, o.Logger),
 	}
 
 	if o.TelemetryEnabled() {

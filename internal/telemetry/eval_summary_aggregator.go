@@ -17,7 +17,7 @@ type EvalMatch struct {
 	WeightedValueIndex int
 	SelectedValue      interface{}
 	// ReportableValue, when non-nil, is used in place of SelectedValue when
-	// emitting telemetry. This is set for confidential / decryptWith values so
+	// emitting telemetry. This is set for confidential and secret values so
 	// the redacted "*****<5-hex>" form is reported instead of the plaintext.
 	ReportableValue *string
 	Reason          int
@@ -96,7 +96,7 @@ func (a *EvalSummaryAggregator) GetAndClear() *TelemetryEvent {
 	grouped := make(map[counterKey][]EvalCounter)
 
 	for groupingKey, match := range a.data {
-		// For confidential / decryptWith values, the reportable redacted form
+		// For confidential and secret values, the reportable redacted form
 		// (e.g. "*****abc12") is sent over the wire instead of the actual
 		// value. The wire shape is always {"string": "<redacted>"} regardless
 		// of the original value type.
