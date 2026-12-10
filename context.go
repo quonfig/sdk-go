@@ -3,7 +3,7 @@ package quonfig
 import (
 	"strings"
 
-	evalcore "github.com/quonfig/sdk-go/v2/evalcore"
+	evalcore "github.com/quonfig/sdk-go/v3/evalcore"
 )
 
 // NamedContext is a named context providing key-value data about a user, team, device, etc.

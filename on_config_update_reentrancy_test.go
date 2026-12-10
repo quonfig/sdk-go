@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	quonfig "github.com/quonfig/sdk-go/v2"
+	quonfig "github.com/quonfig/sdk-go/v3"
 )
 
 // qfg-eefx: OnConfigUpdate used to run while the install path held refreshMu,

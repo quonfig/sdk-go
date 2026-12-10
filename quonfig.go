@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/quonfig/sdk-go/v2/internal/qf1"
-	"github.com/quonfig/sdk-go/v2/internal/version"
+	"github.com/quonfig/sdk-go/v3/internal/qf1"
+	"github.com/quonfig/sdk-go/v3/internal/version"
 )
 
 // ErrNotFound is returned when a config key does not exist.

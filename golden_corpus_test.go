@@ -50,7 +50,7 @@ import (
 	"testing"
 	"time"
 
-	quonfig "github.com/quonfig/sdk-go/v2"
+	quonfig "github.com/quonfig/sdk-go/v3"
 )
 
 // goldenV1WantHash is the SHA-256 of this SDK's canonical output stream on

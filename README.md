@@ -3,18 +3,18 @@
 Go SDK for [Quonfig](https://quonfig.com) — Feature Flags, Live Config, and
 Dynamic Log Levels.
 
-> **Note:** This SDK is stable (v2) and follows [Semantic Versioning](https://semver.org): breaking changes to the public API land only in a major (`x.0.0`) release.
+> **Note:** This SDK is stable (v3) and follows [Semantic Versioning](https://semver.org): breaking changes to the public API land only in a major (`x.0.0`) release.
 
 ## Installation
 
 ```bash
-go get github.com/quonfig/sdk-go/v2
+go get github.com/quonfig/sdk-go/v3
 ```
 
 ## Quick Start
 
 ```go
-import "github.com/quonfig/sdk-go/v2"
+import "github.com/quonfig/sdk-go/v3"
 
 client, err := quonfig.NewClient(
     quonfig.WithSdkKey("your-sdk-key"),
@@ -36,7 +36,7 @@ if !ok {
 }
 ```
 
-Upgrading from v1? See [UPGRADE to v2](CHANGELOG.md#upgrade-to-v2).
+Upgrading from v2? See [UPGRADE to v3](CHANGELOG.md#upgrade-to-v3). From v1, see [UPGRADE to v2](CHANGELOG.md#upgrade-to-v2) first.
 
 ## Typed getters
 
@@ -83,7 +83,11 @@ The private keys come from the environment variable the value names, for
 example `QUONFIG_KEYSET` or `QUONFIG_KEYSET_PROD` (names match
 `^QUONFIG_KEYSET(_[A-Z0-9]+)*$`). The value is one or more `qf1-priv-...`
 entries separated by commas; spaces, tabs and newlines around an entry are
-ignored. The SDK picks the key by the value's keyset name and fingerprint and
+ignored. An entry of a later key format (`qf2-priv-...` and up) is skipped
+with one warning that names the keyset and the entry's position and version,
+never the key, so one variable can carry a qf1 key and its replacement while
+older readers are still deployed. sdk-go v3.0.0 is the first release safe to
+hold a qf2 key. The SDK picks the key by the value's keyset name and fingerprint and
 reads no other variable. `WithEnvLookup` replaces the environment lookup, as
 for ENV_VAR-provided values.
 
@@ -110,10 +114,6 @@ for ENV_VAR-provided values.
   secrets.
 - In datadir mode `secrets/` is read after the other directories, so a secret
   replaces a same-key document left in `configs/`.
-- Values in the old format (a `decryptWith` reference to a key config) are no
-  longer read. Reading one fails with `quonfig.ErrUnableToDecrypt` and a
-  message naming `decryptWith`; move the secret to `secrets/` with the `qfg`
-  CLI. `Value.DecryptWith` is deprecated.
 - Telemetry reports a secret's evaluations with type `secret` and its value
   redacted (`*****` plus a short hash of the stored ciphertext), never the
   plaintext.

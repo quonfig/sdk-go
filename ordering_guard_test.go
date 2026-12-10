@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	quonfig "github.com/quonfig/sdk-go/v2"
+	quonfig "github.com/quonfig/sdk-go/v3"
 )
 
 // orderingEnvelopeJSON returns a minimal config envelope pinned to the given

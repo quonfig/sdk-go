@@ -3,7 +3,7 @@ package quonfig
 import (
 	"sync"
 
-	evalcore "github.com/quonfig/sdk-go/v2/evalcore"
+	evalcore "github.com/quonfig/sdk-go/v3/evalcore"
 )
 
 // runtimeEvaluator evaluates the configs of one installed store. Each install

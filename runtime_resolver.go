@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/quonfig/sdk-go/v2/internal/qf1"
+	"github.com/quonfig/sdk-go/v3/internal/qf1"
 )
 
 type runtimeResolver struct {
