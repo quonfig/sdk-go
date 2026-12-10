@@ -19,6 +19,11 @@ All notable changes to the Quonfig Go SDK are documented here.
 - `scripts/bench.sh` runs the canonical benchmark workload from
   integration-test-data `bench/` and prints the JSON lines its README
   defines. It is not a CI gate.
+- CI: new `bench.yaml` workflow runs `scripts/bench.sh` every Monday at
+  09:45 UTC and on demand (qfg-hcu43.8). It uploads the JSON lines as an
+  artifact (kept 90 days), writes a table to the run summary and posts the
+  headline numbers to Slack. It never runs on pull requests or pushes and is
+  not a required check.
 - `BenchmarkLogLevelLookup` and `TestLogLevelLookupAllocations` read the
   log-level scenario from integration-test-data `bench/` instead of an inline
   envelope; the allocation ceiling is unchanged.

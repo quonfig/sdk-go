@@ -1,0 +1,133 @@
+name: Bench
+
+# Weekly run of the canonical SDK benchmark workload from
+# integration-test-data bench/ (qfg-hcu43.8), through scripts/bench.sh.
+# Records the JSON lines bench/README.md defines as an artifact, writes a
+# table to the run summary, and posts the headline numbers to Slack.
+#
+# Trend data only. Wall-clock time on shared runners is too noisy to gate
+# anything, so this workflow never runs on pull_request or push and must
+# never become a required check. What gates PRs is the allocation guard
+# (TestLogLevelLookupAllocations) in test.yaml.
+#
+# Needs no api-delivery and no QUONFIG_REPO_TOKEN: the runner loads the
+# bench datadir workspace and sends telemetry to a local sink.
+
+on:
+  schedule:
+    # Mondays 09:45 UTC, after this repo's weekly full chaos run (09:15).
+    - cron: "45 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  bench:
+    name: Bench
+    runs-on: ubuntu-latest
+    # A full run takes 5 to 10 minutes (9.3 min on an M1 Max under load).
+    timeout-minutes: 25
+    # The `secrets` context cannot be referenced in step `if:` conditions,
+    # so surface the webhook's presence as a job-level env var.
+    env:
+      HAS_SLACK_WEBHOOK: ${{ secrets.SLACK_CI_WEBHOOK != '' }}
+      BENCH_OUT: bench-results.jsonl
+    steps:
+      - name: Checkout sdk-go
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: sdk-go
+          # Full history and tags, so scripts/bench.sh can report
+          # sdk_version as the release tag (or <tag>+<short sha>).
+          fetch-depth: 0
+
+      - name: Checkout integration-test-data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: quonfig/integration-test-data
+          path: integration-test-data
+          # Same tag as test.yaml and the chaos workflows; enforced by
+          # scripts/check-itd-refs.sh (one ITD tag per repo).
+          # v2026.12.09 adds bench/ and corpus/golden-v1/ (qfg-hcu43).
+          ref: v2026.12.09
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          # Newest Go in test.yaml's matrix.
+          go-version: '1.27'
+          check-latest: true
+          cache-dependency-path: sdk-go/go.sum
+
+      - name: Run benchmark
+        working-directory: sdk-go
+        # The output path is relative to the sdk-go checkout.
+        run: ./scripts/bench.sh "$BENCH_OUT"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: bench-sdk-go-${{ github.run_id }}
+          path: sdk-go/${{ env.BENCH_OUT }}
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Write run summary
+        if: always()
+        working-directory: sdk-go
+        run: |
+          if [ ! -s "$BENCH_OUT" ]; then
+            echo "No benchmark results (the run failed before writing them)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          {
+            head -n1 "$BENCH_OUT" | jq -r '"### sdk-go benchmark: \(.sdk_version), \(.runtime), \(.cpu)\n\nWall-clock ns/op on a shared runner is for trend only; allocation counts are exact.\n"'
+            echo "| scenario | case | telemetry | context | ns/op | allocs/op | B/op |"
+            echo "|---|---|---|---|---:|---:|---:|"
+            jq -r '"| \(.scenario) | \(.case) | \(.telemetry) | \(.context_mode) | \(.ns_per_op | round) | \(.allocs_per_op // "n/a") | \(.bytes_per_op // "n/a") |"' "$BENCH_OUT"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post result to Slack
+        # Every run (scheduled or hand-dispatched) reports to #incoming-webhook
+        # through the org secret SLACK_CI_WEBHOOK, on success and on failure.
+        if: always() && github.workflow == 'Bench' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        working-directory: sdk-go
+        env:
+          SLACK_WEBHOOK: ${{ secrets.SLACK_CI_WEBHOOK }}
+          STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$HAS_SLACK_WEBHOOK" != "true" ]; then
+            echo "::error::SLACK_CI_WEBHOOK is not available to this run"
+            exit 1
+          fi
+          case "$STATUS" in
+            success) icon=":white_check_mark:" ;;
+            cancelled) icon=":heavy_minus_sign:" ;;
+            *) icon=":rotating_light:" ;;
+          esac
+          short_sha="${GITHUB_SHA::7}"
+          if [ -s "$BENCH_OUT" ]; then
+            body="$(jq -rs --arg sha "$short_sha" '
+              (.[0] | "sdk-go \(.sdk_version) (commit \($sha)), \(.runtime), \(.cpu)"),
+              (.[]
+                | select(.telemetry == "default"
+                    and ((.scenario == "log-level" and .case == "d")
+                      or (.scenario == "flag-targeted" and .case == "default")))
+                | "\(.scenario) \(.case), telemetry default, \(.context_mode): \(.allocs_per_op) allocs, \(.bytes_per_op) B, \(.ns_per_op | round) ns/op"),
+              "Runner timings are for trend only; allocation counts are exact."
+            ' "$BENCH_OUT")"
+          else
+            body="sdk-go commit ${short_sha}: no benchmark results."
+          fi
+          text="${icon} *${GITHUB_REPOSITORY}* weekly bench (${GITHUB_EVENT_NAME}): *${STATUS}* <${RUN_URL}|view run>
+          ${body}"
+          jq -n --arg text "$text" '{text: $text}' |
+            curl -sSf -X POST -H 'Content-type: application/json' --data @- "$SLACK_WEBHOOK"
+          echo
+          echo "Slack post accepted."
