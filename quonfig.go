@@ -54,12 +54,18 @@ var ErrUnableToDecrypt = errors.New("unable_to_decrypt")
 var ErrTypeMismatch = errors.New("type_mismatch")
 
 // newSecretsReader returns the qf1 reader for a client whose env lookup is
-// lookup (nil means the process environment).
-func newSecretsReader(lookup EnvLookupFunc) *qf1.Reader {
+// lookup (nil means the process environment). logger receives the one
+// warning a keyset parse emits when it skips future-version private entries
+// (qf2-priv-... and later, spec 6.2 step 4); it may be nil.
+func newSecretsReader(lookup EnvLookupFunc, logger *slog.Logger) *qf1.Reader {
 	if lookup == nil {
 		lookup = os.LookupEnv
 	}
-	return qf1.NewReader(qf1.LookupFunc(lookup))
+	var warn func(string)
+	if logger != nil {
+		warn = func(msg string) { logger.Warn("quonfig: " + msg) }
+	}
+	return qf1.NewReaderWithWarn(qf1.LookupFunc(lookup), warn)
 }
 
 // configStore is a minimal interface for looking up configs by key.
@@ -240,7 +246,7 @@ func NewClient(opts ...Option) (*Client, error) {
 		closeCh:            make(chan struct{}),
 		resolvedFromIndex:  -1,
 		sseStreamIndex:     -1,
-		secrets:            newSecretsReader(o.EnvLookup),
+		secrets:            newSecretsReader(o.EnvLookup, o.Logger),
 	}
 
 	if o.TelemetryEnabled() {

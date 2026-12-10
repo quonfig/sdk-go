@@ -76,6 +76,9 @@ var (
 	fingerprintRE = regexp.MustCompile(`\A[0-9a-f]{8}\z`)
 	otherVersion  = regexp.MustCompile(`\Aqf[1-9][0-9]*:`)
 	base64urlRE   = regexp.MustCompile(`\A[A-Za-z0-9_-]+\z`)
+	// futureEntryRE matches a private key entry of a later format (qf2 and
+	// up, no leading zero), spec 6.2 step 4. Such an entry is skipped.
+	futureEntryRE = regexp.MustCompile(`\A(qf(?:[2-9]|[1-9][0-9]+))-priv-[A-Za-z0-9_-]+\z`)
 )
 
 // ValidKeysetName reports whether name is a keyset name (spec 2).
@@ -188,6 +191,40 @@ type heldKey struct {
 type Keyset struct {
 	name string
 	keys map[string]heldKey
+	// skipped lists the future-version entries the parse skipped (spec 6.2
+	// step 4), in order. It never holds any part of an entry's body.
+	skipped []SkippedEntry
+}
+
+// SkippedEntry is a future-version private key entry (such as qf2-priv-...)
+// that ParseKeyset skipped. It names only the entry's 1-based position and
+// its version prefix, never its body (spec 9.2).
+type SkippedEntry struct {
+	Position int
+	Version  string
+}
+
+// Skipped returns the future-version entries the parse skipped, in order.
+func (k *Keyset) Skipped() []SkippedEntry {
+	return append([]SkippedEntry(nil), k.skipped...)
+}
+
+// SkippedWarning returns the one warning for a parse that skipped entries
+// (spec 6.2 step 4, 9.2), or "" when nothing was skipped. It names only the
+// keyset and each skipped entry's position and version prefix.
+func (k *Keyset) SkippedWarning() string {
+	if len(k.skipped) == 0 {
+		return ""
+	}
+	parts := make([]string, len(k.skipped))
+	for i, s := range k.skipped {
+		parts[i] = fmt.Sprintf("entry %d (%s)", s.Position, s.Version)
+	}
+	verb := "is a later key format"
+	if len(parts) > 1 {
+		verb = "are a later key format"
+	}
+	return fmt.Sprintf("qf1: %s %s %s; skipped", displayKeysetName(k.name), strings.Join(parts, ", "), verb)
 }
 
 // Fingerprints returns the held fingerprints, sorted.
@@ -224,18 +261,26 @@ func ParseKeyset(name, value string, set bool) (*Keyset, error) {
 	// Step 4: every entry's format is checked before any key is derived, so
 	// a malformed entry is always reported as such (by its position), even
 	// in a runtime that would refuse X25519 for the good ones.
-	raws := make([][]byte, len(entries))
+	// A future-version entry (qf2-priv-... and later) is skipped, not
+	// parsed and not an error; if every entry is skipped the keyset is
+	// present and holds no qf1 key (key_not_held for a qf1 value).
+	raws := make([][]byte, 0, len(entries))
+	var skipped []SkippedEntry
 	for i, entry := range entries {
+		if m := futureEntryRE.FindStringSubmatch(entry); m != nil {
+			skipped = append(skipped, SkippedEntry{Position: i + 1, Version: m[1]})
+			continue
+		}
 		raw, err := ParsePrivateKeyEntry(entry)
 		if err != nil {
 			return nil, fail(KeysetInvalid, "%s entry %d is not a qf1 private key", shown, i+1)
 		}
-		raws[i] = raw
+		raws = append(raws, raw)
 	}
 	// Step 5: derive. Any 32 bytes are a valid X25519 private key (spec
 	// 5.2), so a library refusal here is the runtime's restriction
 	// (FIPS-only mode), not a bad key.
-	ks := &Keyset{name: name, keys: make(map[string]heldKey, len(entries))}
+	ks := &Keyset{name: name, keys: make(map[string]heldKey, len(raws)), skipped: skipped}
 	for _, raw := range raws {
 		priv, err := ecdh.X25519().NewPrivateKey(raw)
 		if err != nil {
@@ -360,6 +405,7 @@ func (k *Keyset) open(ct *Ciphertext) (string, error) {
 // on the value also keeps a changed variable honest). Safe for concurrent use.
 type Reader struct {
 	lookup LookupFunc
+	warn   func(msg string)
 
 	mu    sync.Mutex
 	cache map[string]cachedKeyset
@@ -379,6 +425,16 @@ func NewReader(lookup LookupFunc) *Reader {
 	return &Reader{lookup: lookup, cache: make(map[string]cachedKeyset)}
 }
 
+// NewReaderWithWarn is NewReader plus warn, which receives the one warning a
+// keyset parse emits when it skips future-version entries (spec 6.2 step 4).
+// The warning names only the keyset and each skipped entry's position and
+// version prefix. A cached parse does not warn again. warn may be nil.
+func NewReaderWithWarn(lookup LookupFunc, warn func(msg string)) *Reader {
+	r := NewReader(lookup)
+	r.warn = warn
+	return r
+}
+
 func (r *Reader) keyset(name string) (*Keyset, error) {
 	value, set := r.lookup(name)
 	if !set {
@@ -391,6 +447,11 @@ func (r *Reader) keyset(name string) (*Keyset, error) {
 		return c.keyset, c.err
 	}
 	ks, err := ParseKeyset(name, value, true)
+	if err == nil && r.warn != nil {
+		if msg := ks.SkippedWarning(); msg != "" {
+			r.warn(msg)
+		}
+	}
 	// Cache a parsed keyset or a keyset_invalid verdict (both depend only on
 	// the value). Never cache a runtime refusal: FIPS enforcement can differ
 	// per goroutine (crypto/fips140.WithoutEnforcement), so a refusal on one

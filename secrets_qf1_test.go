@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -68,13 +69,10 @@ func mapEnvLookup(env map[string]string) EnvLookupFunc {
 	}
 }
 
-func stringDoc(key, typ, value string, confidential bool, decryptWith string) string {
+func stringDoc(key, typ, value string, confidential bool) string {
 	v := map[string]any{"type": "string", "value": value}
 	if confidential {
 		v["confidential"] = true
-	}
-	if decryptWith != "" {
-		v["decryptWith"] = decryptWith
 	}
 	doc := map[string]any{
 		"id": "id-" + key, "key": key, "type": typ, "valueType": "string",
@@ -128,11 +126,11 @@ func TestDatadirSecretsLoadLastAndDirectoryDecidesType(t *testing.T) {
 	v := loadSDKQf1Vectors(t)
 	short := positiveByName(t, v, "short-ascii")
 	dir := writeQf1Workspace(t, map[string]string{
-		"configs/shadowed.json": stringDoc("shadowed", "config", "deadbeef--00112233445566778899aabb--00112233445566778899aabbccddeeff", true, "some.key"),
-		"secrets/shadowed.json": stringDoc("shadowed", "secret", short.Ciphertext, true, ""),
+		"configs/shadowed.json": stringDoc("shadowed", "config", "deadbeef--00112233445566778899aabb--00112233445566778899aabbccddeeff", true),
+		"secrets/shadowed.json": stringDoc("shadowed", "secret", short.Ciphertext, true),
 		// A secrets/ doc whose file claims "config" is still a secret.
-		"secrets/mislabeled.json": stringDoc("mislabeled", "config", short.Ciphertext, true, ""),
-		"configs/plain.json":      stringDoc("plain", "config", "plain-value", false, ""),
+		"secrets/mislabeled.json": stringDoc("mislabeled", "config", short.Ciphertext, true),
+		"configs/plain.json":      stringDoc("plain", "config", "plain-value", false),
 	})
 	c := newDatadirClient(t, dir, v.PositiveEnv)
 
@@ -157,8 +155,8 @@ func TestNoKeysetEnvBootsAndFailsOnlyTheSecret(t *testing.T) {
 	v := loadSDKQf1Vectors(t)
 	short := positiveByName(t, v, "short-ascii")
 	dir := writeQf1Workspace(t, map[string]string{
-		"secrets/a.secret.json": stringDoc("a.secret", "secret", short.Ciphertext, true, ""),
-		"configs/plain.json":    stringDoc("plain", "config", "plain-value", false, ""),
+		"secrets/a.secret.json": stringDoc("a.secret", "secret", short.Ciphertext, true),
+		"configs/plain.json":    stringDoc("plain", "config", "plain-value", false),
 	})
 	c := newDatadirClient(t, dir, map[string]string{})
 
@@ -185,34 +183,12 @@ func TestNoKeysetEnvBootsAndFailsOnlyTheSecret(t *testing.T) {
 	}
 }
 
-// Rule R1: a value that still carries decryptWith fails with
-// ErrUnableToDecrypt naming decryptWith, even when the key config it names
-// exists and holds a valid old-format key, and is never returned as a string.
-func TestDecryptWithValueFails(t *testing.T) {
-	dir := writeQf1Workspace(t, map[string]string{
-		"configs/old.secret.json": stringDoc("old.secret", "config", "deadbeef--00112233445566778899aabb--00112233445566778899aabbccddeeff", true, "old.key"),
-		"configs/old.key.json":    stringDoc("old.key", "config", "c87ba22d8662282abe8a0e4651327b579cb64a454ab0f4c170b45b15f049a221", false, ""),
-		// decryptWith without confidential is still the old format.
-		"configs/old.nonconf.json": stringDoc("old.nonconf", "config", "deadbeef--00112233445566778899aabb--00112233445566778899aabbccddeeff", false, "old.key"),
-	})
-	c := newDatadirClient(t, dir, map[string]string{})
-	for _, key := range []string{"old.secret", "old.nonconf"} {
-		got, ok, err := c.GetStringValue(key, nil)
-		if !errors.Is(err, ErrUnableToDecrypt) || ok || got != "" {
-			t.Fatalf("%s = %q ok=%v err=%v; want ErrUnableToDecrypt", key, got, ok, err)
-		}
-		if !strings.Contains(err.Error(), "decryptWith") {
-			t.Fatalf("%s error %q does not mention decryptWith", key, err)
-		}
-	}
-}
-
 // Wire mode: a type "secret" entry in the delivered envelope behaves like a
 // config for getters and decrypts lazily on get.
 func TestWireSecretEntry(t *testing.T) {
 	v := loadSDKQf1Vectors(t)
 	short := positiveByName(t, v, "short-ascii")
-	body := envelopeJSON(stringDoc("wire.secret", "secret", short.Ciphertext, true, ""), stringDoc("wire.plain", "config", "p", false, ""))
+	body := envelopeJSON(stringDoc("wire.secret", "secret", short.Ciphertext, true), stringDoc("wire.plain", "config", "p", false))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(body))
@@ -246,9 +222,9 @@ func TestConcurrentSecretGetsColdCache(t *testing.T) {
 	v := loadSDKQf1Vectors(t)
 	files := map[string]string{}
 	for _, p := range v.Positive {
-		files["secrets/"+p.Name+".json"] = stringDoc(p.Name, "secret", p.Ciphertext, true, "")
+		files["secrets/"+p.Name+".json"] = stringDoc(p.Name, "secret", p.Ciphertext, true)
 	}
-	files["secrets/missing.json"] = stringDoc("missing", "secret", strings.Replace(v.Positive[0].Ciphertext, v.Positive[0].Keyset+":", "QUONFIG_KEYSET_NOT_SET:", 1), true, "")
+	files["secrets/missing.json"] = stringDoc("missing", "secret", strings.Replace(v.Positive[0].Ciphertext, v.Positive[0].Keyset+":", "QUONFIG_KEYSET_NOT_SET:", 1), true)
 	c := newDatadirClient(t, writeQf1Workspace(t, files), v.PositiveEnv)
 
 	var wg sync.WaitGroup
@@ -324,7 +300,7 @@ func TestSecretErrorsDoNotLeak(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			dir := writeQf1Workspace(t, map[string]string{"secrets/s.json": stringDoc("s", "secret", tc.value, true, "")})
+			dir := writeQf1Workspace(t, map[string]string{"secrets/s.json": stringDoc("s", "secret", tc.value, true)})
 			c := newDatadirClient(t, dir, tc.env)
 			details := c.EvaluateDetails("s", nil)
 			_, _, err := c.GetStringValue("s", nil)
@@ -402,24 +378,27 @@ func newWireClient(t *testing.T, body string, env map[string]string) *Client {
 	return c
 }
 
-// Rule R1 wins over the secret path: a secret value that ALSO carries
-// decryptWith is refused, never decrypted, in datadir and wire mode, even
-// though its qf1 ciphertext would decrypt with the env held.
-func TestDecryptWithOnSecretValueIsRefused(t *testing.T) {
+// A value that carries a field this SDK does not know (here the retired
+// decryptWith) is read like any other value: the unknown field is ignored,
+// in datadir and wire mode.
+func TestUnknownValueFieldIsIgnored(t *testing.T) {
 	v := loadSDKQf1Vectors(t)
 	short := positiveByName(t, v, "short-ascii")
-	doc := stringDoc("both", "secret", short.Ciphertext, true, "some.key")
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(stringDoc("both", "secret", short.Ciphertext, true)), &doc); err != nil {
+		t.Fatal(err)
+	}
+	rule := doc["default"].(map[string]any)["rules"].([]any)[0].(map[string]any)
+	rule["value"].(map[string]any)["decryptWith"] = "some.key"
+	b, _ := json.Marshal(doc)
 	clients := map[string]*Client{
-		"datadir": newDatadirClient(t, writeQf1Workspace(t, map[string]string{"secrets/both.json": doc}), v.PositiveEnv),
-		"wire":    newWireClient(t, envelopeJSON(doc), v.PositiveEnv),
+		"datadir": newDatadirClient(t, writeQf1Workspace(t, map[string]string{"secrets/both.json": string(b)}), v.PositiveEnv),
+		"wire":    newWireClient(t, envelopeJSON(string(b)), v.PositiveEnv),
 	}
 	for mode, c := range clients {
 		got, ok, err := c.GetStringValue("both", nil)
-		if !errors.Is(err, ErrUnableToDecrypt) || ok || got != "" {
-			t.Fatalf("%s: both = %q ok=%v err=%v; want ErrUnableToDecrypt", mode, got, ok, err)
-		}
-		if !strings.Contains(err.Error(), "decryptWith") {
-			t.Fatalf("%s: error %q does not name decryptWith", mode, err)
+		if err != nil || !ok || got != short.Plaintext {
+			t.Fatalf("%s: both = %q ok=%v err=%v; want %q", mode, got, ok, err, short.Plaintext)
 		}
 	}
 }
@@ -430,8 +409,8 @@ func TestDecryptedSecretStaysConfidential(t *testing.T) {
 	v := loadSDKQf1Vectors(t)
 	short := positiveByName(t, v, "short-ascii")
 	dir := writeQf1Workspace(t, map[string]string{
-		"secrets/flagged.json":   stringDoc("flagged", "secret", short.Ciphertext, true, ""),
-		"secrets/unflagged.json": stringDoc("unflagged", "secret", short.Ciphertext, false, ""),
+		"secrets/flagged.json":   stringDoc("flagged", "secret", short.Ciphertext, true),
+		"secrets/unflagged.json": stringDoc("unflagged", "secret", short.Ciphertext, false),
 	})
 	c := newDatadirClient(t, dir, v.PositiveEnv)
 	for _, key := range []string{"flagged", "unflagged"} {
@@ -450,7 +429,7 @@ func TestDecryptedSecretStaysConfidential(t *testing.T) {
 func TestSecretValueOfNonStringTypeIsRefused(t *testing.T) {
 	v := loadSDKQf1Vectors(t)
 	short := positiveByName(t, v, "short-ascii")
-	doc := strings.Replace(stringDoc("dur", "secret", short.Ciphertext, true, ""), `"type":"string"`, `"type":"duration"`, 1)
+	doc := strings.Replace(stringDoc("dur", "secret", short.Ciphertext, true), `"type":"string"`, `"type":"duration"`, 1)
 	if !strings.Contains(doc, `"type":"duration"`) {
 		t.Fatalf("test doc not rewritten: %s", doc)
 	}
@@ -466,3 +445,51 @@ func TestConfigTypeSecretValue(t *testing.T) {
 		t.Fatalf("ConfigTypeSecret = %q", ConfigTypeSecret)
 	}
 }
+
+// qf2 runway (spec 6.2 step 4, qfg-0wbpl.4): a keyset env var that also holds
+// a well-formed future-version private entry (qf2-priv-...) still decrypts
+// with its qf1 key, and the client logs one warning naming the keyset, the
+// entry's position and its version prefix, never the entry body.
+func TestFutureKeysetEntryIsSkippedWithWarning(t *testing.T) {
+	v := loadSDKQf1Vectors(t)
+	short := positiveByName(t, v, "short-ascii")
+	env := map[string]string{}
+	for k, val := range v.PositiveEnv {
+		env[k] = val
+	}
+	const future = "qf2-priv-WWLsaeToztdRjiLEaUVGR70d9Zxk6aGheGolLqLd7ZLsMTSEugKxrjJwGL0ntNeqMVO8rgXf3BHHgzWkhdL62Q"
+	env[short.Keyset] = future + "," + env[short.Keyset]
+	dir := writeQf1Workspace(t, map[string]string{
+		"secrets/a.secret.json": stringDoc("a.secret", "secret", short.Ciphertext, true),
+	})
+	logger, buf := newBufLogger(slog.LevelDebug)
+	c, err := NewClient(
+		WithDataDir(dir),
+		WithEnvironment("Production"),
+		WithQuonfigUserContext(false),
+		WithAllTelemetryDisabled(),
+		WithEnvLookup(mapEnvLookup(env)),
+		WithLogger(logger),
+	)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(c.Close)
+	for i := 0; i < 2; i++ {
+		got, ok, err := c.GetStringValue("a.secret", nil)
+		if err != nil || !ok || got != short.Plaintext {
+			t.Fatalf("a.secret = %q ok=%v err=%v; want %q", got, ok, err, short.Plaintext)
+		}
+	}
+	logs := buf.String()
+	if n := strings.Count(logs, "later key format"); n != 1 {
+		t.Fatalf("got %d skipped-entry warnings, want 1; logs:\n%s", n, logs)
+	}
+	if !strings.Contains(logs, short.Keyset) || !strings.Contains(logs, "entry 1 (qf2)") {
+		t.Fatalf("warning does not name keyset and entry; logs:\n%s", logs)
+	}
+	if strings.Contains(logs, future[len("qf2-priv-"):][:8]) {
+		t.Fatalf("warning leaks the entry body; logs:\n%s", logs)
+	}
+}
+
