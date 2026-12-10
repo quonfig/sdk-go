@@ -492,4 +492,3 @@ func TestFutureKeysetEntryIsSkippedWithWarning(t *testing.T) {
 		t.Fatalf("warning leaks the entry body; logs:\n%s", logs)
 	}
 }
-

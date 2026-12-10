@@ -62,7 +62,6 @@ type Value struct {
 	Type         ValueType   `json:"type"`
 	Value        interface{} `json:"value"`
 	Confidential bool        `json:"confidential,omitempty"`
-	DecryptWith  string      `json:"decryptWith,omitempty"`
 }
 
 // BoolValue returns the value as bool, or false.
@@ -153,14 +152,12 @@ func (v *Value) UnmarshalJSON(data []byte) error {
 		Type         ValueType       `json:"type"`
 		Value        json.RawMessage `json:"value"`
 		Confidential bool            `json:"confidential,omitempty"`
-		DecryptWith  string          `json:"decryptWith,omitempty"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	v.Type = raw.Type
 	v.Confidential = raw.Confidential
-	v.DecryptWith = raw.DecryptWith
 
 	if raw.Value == nil || string(raw.Value) == "null" {
 		return nil

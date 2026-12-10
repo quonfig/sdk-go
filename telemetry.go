@@ -19,15 +19,14 @@ const reportableValuePrefix = "*****"
 
 // reportableValueFor returns the redacted form of a value for telemetry
 // reporting, or nil if the value needs none. Confidential values, values of a
-// secret document (always, even without the confidential flag) and leftover
-// decryptWith values are redacted. The hash is computed over the raw STORED
+// secret document (always, even without the confidential flag) are redacted. The hash is computed over the raw STORED
 // string (the qf1 ciphertext for a secret, the stored string for a plain
 // confidential value), never over a decrypted plaintext (qf1 spec 13.5).
 func reportableValueFor(val *Value, cfgType ConfigType) *string {
 	if val == nil {
 		return nil
 	}
-	if !val.Confidential && val.DecryptWith == "" && cfgType != ConfigTypeSecret {
+	if !val.Confidential && cfgType != ConfigTypeSecret {
 		return nil
 	}
 	raw := val.StringValue()

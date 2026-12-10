@@ -37,12 +37,6 @@ func (r *runtimeResolver) ResolveValue(val *Value, configKey string, valueType V
 	if val == nil {
 		return nil, nil
 	}
-	// qf1 spec 13.3 R1: this SDK has no decryptWith code. A value that still
-	// carries one fails like any undecryptable value and is never returned as
-	// its stored (ciphertext) string.
-	if val.DecryptWith != "" {
-		return nil, fmt.Errorf("%w: config %q: value uses decryptWith (the old secrets format), which this SDK no longer reads; store it in secrets/ as a qf1 secret", ErrUnableToDecrypt, configKey)
-	}
 	if r.isSecret(configKey) {
 		return r.resolveSecret(val, configKey)
 	}

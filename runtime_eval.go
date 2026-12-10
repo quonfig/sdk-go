@@ -206,7 +206,6 @@ func valueToShared(v Value) evalcore.Value {
 	shared := evalcore.Value{
 		Type:         evalcore.ValueType(v.Type),
 		Confidential: v.Confidential,
-		DecryptWith:  v.DecryptWith,
 	}
 
 	switch value := v.Value.(type) {
@@ -253,7 +252,6 @@ func sharedValueToLocal(shared evalcore.Value) Value {
 	value := Value{
 		Type:         ValueType(shared.Type),
 		Confidential: shared.Confidential,
-		DecryptWith:  shared.DecryptWith,
 	}
 
 	switch raw := shared.Value.(type) {

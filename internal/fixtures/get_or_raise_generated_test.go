@@ -129,6 +129,141 @@ func TestGetOrRaise_DeprecatedOnInitFailureReturnBehavesAsContinueWhenEveryDeliv
 	require.ErrorIs(t, err, quonfig.ErrNotFound)
 }
 
+// pre-ready STRING details report PROVIDER_NOT_READY
+func TestGetOrRaise_PreReadySTRINGDetailsReportPROVIDERNOTREADY(t *testing.T) {
+	c, err := newInitFailureClient(t, "continue", []string{"http://127.0.0.1:1", "http://127.0.0.1:2"}, 0, 500)
+	require.NoError(t, err, "on_init_failure continue: init must return")
+	require.NotNil(t, c)
+	d := c.EvaluateDetails("any-key", nil)
+	assert.Equal(t, quonfig.ReasonError, d.Reason)
+	assert.Equal(t, quonfig.ErrorCodeProviderNotReady, d.ErrorCode)
+	assert.Nil(t, d.Value)
+}
+
+// pre-ready INT details report PROVIDER_NOT_READY
+func TestGetOrRaise_PreReadyINTDetailsReportPROVIDERNOTREADY(t *testing.T) {
+	c, err := newInitFailureClient(t, "continue", []string{"http://127.0.0.1:1", "http://127.0.0.1:2"}, 0, 500)
+	require.NoError(t, err, "on_init_failure continue: init must return")
+	require.NotNil(t, c)
+	d := c.EvaluateDetails("any-key", nil)
+	assert.Equal(t, quonfig.ReasonError, d.Reason)
+	assert.Equal(t, quonfig.ErrorCodeProviderNotReady, d.ErrorCode)
+	assert.Nil(t, d.Value)
+}
+
+// pre-ready DOUBLE details report PROVIDER_NOT_READY
+func TestGetOrRaise_PreReadyDOUBLEDetailsReportPROVIDERNOTREADY(t *testing.T) {
+	c, err := newInitFailureClient(t, "continue", []string{"http://127.0.0.1:1", "http://127.0.0.1:2"}, 0, 500)
+	require.NoError(t, err, "on_init_failure continue: init must return")
+	require.NotNil(t, c)
+	d := c.EvaluateDetails("any-key", nil)
+	assert.Equal(t, quonfig.ReasonError, d.Reason)
+	assert.Equal(t, quonfig.ErrorCodeProviderNotReady, d.ErrorCode)
+	assert.Nil(t, d.Value)
+}
+
+// pre-ready BOOLEAN details report PROVIDER_NOT_READY
+func TestGetOrRaise_PreReadyBOOLEANDetailsReportPROVIDERNOTREADY(t *testing.T) {
+	c, err := newInitFailureClient(t, "continue", []string{"http://127.0.0.1:1", "http://127.0.0.1:2"}, 0, 500)
+	require.NoError(t, err, "on_init_failure continue: init must return")
+	require.NotNil(t, c)
+	d := c.EvaluateDetails("any-key", nil)
+	assert.Equal(t, quonfig.ReasonError, d.Reason)
+	assert.Equal(t, quonfig.ErrorCodeProviderNotReady, d.ErrorCode)
+	assert.Nil(t, d.Value)
+}
+
+// pre-ready STRING_LIST details report PROVIDER_NOT_READY
+func TestGetOrRaise_PreReadySTRINGLISTDetailsReportPROVIDERNOTREADY(t *testing.T) {
+	c, err := newInitFailureClient(t, "continue", []string{"http://127.0.0.1:1", "http://127.0.0.1:2"}, 0, 500)
+	require.NoError(t, err, "on_init_failure continue: init must return")
+	require.NotNil(t, c)
+	d := c.EvaluateDetails("any-key", nil)
+	assert.Equal(t, quonfig.ReasonError, d.Reason)
+	assert.Equal(t, quonfig.ErrorCodeProviderNotReady, d.ErrorCode)
+	assert.Nil(t, d.Value)
+}
+
+// pre-ready JSON details report PROVIDER_NOT_READY
+func TestGetOrRaise_PreReadyJSONDetailsReportPROVIDERNOTREADY(t *testing.T) {
+	c, err := newInitFailureClient(t, "continue", []string{"http://127.0.0.1:1", "http://127.0.0.1:2"}, 0, 500)
+	require.NoError(t, err, "on_init_failure continue: init must return")
+	require.NotNil(t, c)
+	d := c.EvaluateDetails("any-key", nil)
+	assert.Equal(t, quonfig.ReasonError, d.Reason)
+	assert.Equal(t, quonfig.ErrorCodeProviderNotReady, d.ErrorCode)
+	assert.Nil(t, d.Value)
+}
+
+// pre-ready enabled returns false
+func TestGetOrRaise_PreReadyEnabledReturnsFalse(t *testing.T) {
+	c, err := newInitFailureClient(t, "continue", []string{"http://127.0.0.1:1", "http://127.0.0.1:2"}, 0, 500)
+	require.NoError(t, err, "on_init_failure continue: init must return")
+	require.NotNil(t, c)
+	on, _ := c.FeatureIsOn("any-flag", nil)
+	assert.Equal(t, false, on, "FeatureIsOn(%q)", "any-flag")
+}
+
+// pre-ready INT get_or_raise raises missing_default
+func TestGetOrRaise_PreReadyINTGetOrRaiseRaisesMissingDefault(t *testing.T) {
+	c, err := newInitFailureClient(t, "continue", []string{"http://127.0.0.1:1", "http://127.0.0.1:2"}, 0, 500)
+	require.NoError(t, err, "on_init_failure continue: init must return")
+	require.NotNil(t, c)
+	_, ok, err := c.GetIntValue("any-key", nil)
+	assert.False(t, ok, "%q must have no value", "any-key")
+	require.ErrorIs(t, err, quonfig.ErrNotFound)
+}
+
+// pre-ready DOUBLE get_or_raise raises missing_default
+func TestGetOrRaise_PreReadyDOUBLEGetOrRaiseRaisesMissingDefault(t *testing.T) {
+	c, err := newInitFailureClient(t, "continue", []string{"http://127.0.0.1:1", "http://127.0.0.1:2"}, 0, 500)
+	require.NoError(t, err, "on_init_failure continue: init must return")
+	require.NotNil(t, c)
+	_, ok, err := c.GetFloatValue("any-key", nil)
+	assert.False(t, ok, "%q must have no value", "any-key")
+	require.ErrorIs(t, err, quonfig.ErrNotFound)
+}
+
+// pre-ready BOOLEAN get_or_raise raises missing_default
+func TestGetOrRaise_PreReadyBOOLEANGetOrRaiseRaisesMissingDefault(t *testing.T) {
+	c, err := newInitFailureClient(t, "continue", []string{"http://127.0.0.1:1", "http://127.0.0.1:2"}, 0, 500)
+	require.NoError(t, err, "on_init_failure continue: init must return")
+	require.NotNil(t, c)
+	_, ok, err := c.GetBoolValue("any-key", nil)
+	assert.False(t, ok, "%q must have no value", "any-key")
+	require.ErrorIs(t, err, quonfig.ErrNotFound)
+}
+
+// pre-ready STRING_LIST get_or_raise raises missing_default
+func TestGetOrRaise_PreReadySTRINGLISTGetOrRaiseRaisesMissingDefault(t *testing.T) {
+	c, err := newInitFailureClient(t, "continue", []string{"http://127.0.0.1:1", "http://127.0.0.1:2"}, 0, 500)
+	require.NoError(t, err, "on_init_failure continue: init must return")
+	require.NotNil(t, c)
+	_, ok, err := c.GetStringSliceValue("any-key", nil)
+	assert.False(t, ok, "%q must have no value", "any-key")
+	require.ErrorIs(t, err, quonfig.ErrNotFound)
+}
+
+// pre-ready DURATION get_or_raise raises missing_default
+func TestGetOrRaise_PreReadyDURATIONGetOrRaiseRaisesMissingDefault(t *testing.T) {
+	c, err := newInitFailureClient(t, "continue", []string{"http://127.0.0.1:1", "http://127.0.0.1:2"}, 0, 500)
+	require.NoError(t, err, "on_init_failure continue: init must return")
+	require.NotNil(t, c)
+	_, ok, err := c.GetDurationValue("any-key", nil)
+	assert.False(t, ok, "%q must have no value", "any-key")
+	require.ErrorIs(t, err, quonfig.ErrNotFound)
+}
+
+// pre-ready JSON get_or_raise raises missing_default
+func TestGetOrRaise_PreReadyJSONGetOrRaiseRaisesMissingDefault(t *testing.T) {
+	c, err := newInitFailureClient(t, "continue", []string{"http://127.0.0.1:1", "http://127.0.0.1:2"}, 0, 500)
+	require.NoError(t, err, "on_init_failure continue: init must return")
+	require.NotNil(t, c)
+	_, ok, err := c.GetJSONValue("any-key", nil)
+	assert.False(t, ok, "%q must have no value", "any-key")
+	require.ErrorIs(t, err, quonfig.ErrNotFound)
+}
+
 // init with on_init_failure fail raises at once when every delivery leg answers 404
 func TestGetOrRaise_InitWithOnInitFailureFailRaisesAtOnceWhenEveryDeliveryLegAnswers404(t *testing.T) {
 	start := time.Now()
@@ -458,14 +593,6 @@ func TestGetOrRaise_RaisesUnableToDecryptForAQf1SecretWhoseSharedSecretIsAllZero
 	assert.False(t, ok, "%q must have no value", "qf1.secret.low.order.ephemeral")
 	require.ErrorIs(t, err, quonfig.ErrUnableToDecrypt)
 	assert.NotContains(t, err.Error(), "qf1-priv-")
-}
-
-// raises unable_to_decrypt for a value that still carries decryptWith
-func TestGetOrRaise_RaisesUnableToDecryptForAValueThatStillCarriesDecryptWith(t *testing.T) {
-	c := mustPublicClient(t)
-	_, ok, err := c.GetStringValue("qf1.legacy.decrypt.with", nil)
-	assert.False(t, ok, "%q must have no value", "qf1.legacy.decrypt.with")
-	require.ErrorIs(t, err, quonfig.ErrUnableToDecrypt)
 }
 
 // raises an error if an env-var-provided duration 30s cannot be coerced
