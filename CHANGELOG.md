@@ -52,6 +52,10 @@ v3.0.0 (qfg-8seuf.29.7). The module path is now `github.com/quonfig/sdk-go/v3`.
   no client object (it used to return the caller default, which passed case
   7 without calling the SDK); such a leaf now fails. Harness only; no library
   code changed.
+- The chaos runner binds the client and sets `initState()` to `'returned'`
+  in one locked step, and each tick reads both together, so no tick can see
+  a client object while init is still pending (which would make case 7
+  applicable and fail it). Harness only.
 - CI pinned integration-test-data at `v2026.12.10` (drops the `decryptWith`
   cases, adds the qf1 future-entry vectors and pre-ready getter cases); the
   generated fixtures are regenerated from it. `scripts/generate-fixtures.sh`
