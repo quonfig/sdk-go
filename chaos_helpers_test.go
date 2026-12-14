@@ -24,6 +24,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -122,6 +123,46 @@ type chaosExpectation struct {
 	MustHoldForMs int    `yaml:"must_hold_for_ms"`
 	AfterMs       int    `yaml:"after_ms"`
 	Assert        string `yaml:"assert"`
+	// NotApplicable declares a runner state in which the expectation cannot
+	// be evaluated (ITD chaos/README.md, Timeline rule 5). nil when absent.
+	NotApplicable *chaosNotApplicable `yaml:"not_applicable"`
+}
+
+// naNoClientWhileInitPending is the only not_applicable.when value today:
+// the runner holds no client object while initState() is 'pending'.
+const naNoClientWhileInitPending = "no_client_object_while_init_pending"
+
+// chaosNotApplicable is an expectation's not_applicable object. Both keys are
+// required and nothing else is allowed (the schema's additionalProperties:
+// false), and when is a closed enum.
+type chaosNotApplicable struct {
+	When   string `yaml:"when"`
+	Reason string `yaml:"reason"`
+}
+
+func (n *chaosNotApplicable) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: not_applicable must be a mapping with when and reason", node.Line)
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		k := node.Content[i]
+		if k.Value != "when" && k.Value != "reason" {
+			return fmt.Errorf("line %d: unknown not_applicable key %q (allowed: when, reason)", k.Line, k.Value)
+		}
+	}
+	type plain chaosNotApplicable // no UnmarshalYAML method: avoids recursion
+	if err := node.Decode((*plain)(n)); err != nil {
+		return err
+	}
+	switch {
+	case n.When == "":
+		return fmt.Errorf("line %d: not_applicable needs when (allowed: %s)", node.Line, naNoClientWhileInitPending)
+	case n.When != naNoClientWhileInitPending:
+		return fmt.Errorf("line %d: unknown not_applicable when %q (allowed: %s)", node.Line, n.When, naNoClientWhileInitPending)
+	case strings.TrimSpace(n.Reason) == "":
+		return fmt.Errorf("line %d: not_applicable needs a non-empty reason", node.Line)
+	}
+	return nil
 }
 
 func loadChaosScenario(t *testing.T, path string) chaosScenario {
@@ -147,6 +188,7 @@ func parseChaosScenario(b []byte) (chaosScenario, error) {
 // chaos/README.md, Timeline rule 4; the schema's additionalProperties: false).
 var chaosExpectationKeys = map[string]bool{
 	"within_ms": true, "assert": true, "must_hold_for_ms": true, "after_ms": true,
+	"not_applicable": true,
 }
 
 // UnmarshalYAML rejects any expectation key outside chaosExpectationKeys,
@@ -157,7 +199,10 @@ func (e *chaosExpectation) UnmarshalYAML(node *yaml.Node) error {
 		for i := 0; i+1 < len(node.Content); i += 2 {
 			k := node.Content[i]
 			if !chaosExpectationKeys[k.Value] {
-				return fmt.Errorf("line %d: unknown chaos expectation key %q (allowed: within_ms, assert, must_hold_for_ms, after_ms)", k.Line, k.Value)
+				return fmt.Errorf("line %d: unknown chaos expectation key %q (allowed: within_ms, assert, must_hold_for_ms, after_ms, not_applicable)", k.Line, k.Value)
+			}
+			if k.Value == "not_applicable" && node.Content[i+1].Kind != yaml.MappingNode {
+				return fmt.Errorf("line %d: not_applicable must be a mapping with when and reason", k.Line)
 			}
 		}
 	}
@@ -169,7 +214,7 @@ func (e *chaosExpectation) UnmarshalYAML(node *yaml.Node) error {
 
 // chaosExpState is one expectation's progress through the eval loop. Both
 // loops (runChaosScenario and evalRigExpectations) drive it with
-// stepChaosExpectation.
+// stepChaosExpectation and close it with finishChaosExpectation.
 type chaosExpState struct {
 	exp        chaosExpectation
 	hitAt      time.Duration
@@ -179,16 +224,46 @@ type chaosExpState struct {
 	skipped    bool // the rig cannot evaluate it; see serverMetricSkipReason
 	lastReason string
 	skipNotes  []skipNote
+
+	// Timeline rule 5 (not_applicable: no_client_object_while_init_pending).
+	// naTicks counts ticks with no client object while init was pending;
+	// clientWhilePending records that some tick held a client object while
+	// init was pending, which makes the expectation evaluate normally for
+	// the whole window. notApplicable is the terminal NOT_APPLICABLE status.
+	naTicks            int
+	clientWhilePending bool
+	notApplicable      bool
 }
 
-func (s *chaosExpState) terminal() bool { return s.passed || s.failed || s.skipped }
+func (s *chaosExpState) terminal() bool {
+	return s.passed || s.failed || s.skipped || s.notApplicable
+}
+
+// chaosRunnerState is what the runner holds at one tick: whether it has a
+// client object, and its own record of the init call (client.initState()).
+type chaosRunnerState struct {
+	hasClient bool
+	initState string
+}
 
 // stepChaosExpectation advances one non-terminal expectation by one tick.
-// now/elapsed are the tick time and its offset from t=0; eval evaluates the
-// expectation's assert against the current probe state.
-func stepChaosExpectation(s *chaosExpState, now time.Time, elapsed time.Duration, eval func() exprResult) {
+// now/elapsed are the tick time and its offset from t=0; rs is the runner's
+// state at this tick; eval evaluates the expectation's assert against the
+// current probe state.
+func stepChaosExpectation(s *chaosExpState, now time.Time, elapsed time.Duration, rs chaosRunnerState, eval func() exprResult) {
 	if s.terminal() {
 		return
+	}
+	// Timeline rule 5: a tick with no client object while init is pending is
+	// not applicable, unless some tick already held a client object while
+	// pending (then the whole window is evaluated normally).
+	naTick := false
+	if s.exp.NotApplicable != nil && rs.initState == "pending" {
+		if rs.hasClient {
+			s.clientWhilePending = true
+		} else if !s.clientWhilePending {
+			naTick = true
+		}
 	}
 	// Timeline rule 1: before after_ms the expectation is not evaluated: no
 	// PASS, no hold start, not terminal. SKIPPED is a property of the
@@ -196,10 +271,22 @@ func stepChaosExpectation(s *chaosExpState, now time.Time, elapsed time.Duration
 	// a skipped-shape row is still reported SKIPPED; that is the only result
 	// honored before after_ms.
 	if elapsed < time.Duration(s.exp.AfterMs)*time.Millisecond {
+		if naTick {
+			return
+		}
 		if r := eval(); r.verdict == verdictSkipped {
 			s.lastReason = r.why
 			s.skipNotes = r.skipped
 			s.skipped = true
+		}
+		return
+	}
+	pastWithin := elapsed > time.Duration(s.exp.WithinMs)*time.Millisecond
+	if naTick {
+		// Neither starts nor resets the hold, and is not a failure.
+		s.naTicks++
+		if pastWithin {
+			finishChaosExpectation(s)
 		}
 		return
 	}
@@ -222,12 +309,41 @@ func stepChaosExpectation(s *chaosExpState, now time.Time, elapsed time.Duration
 	} else {
 		s.heldSince = time.Time{}
 	}
-	// Definitive fail: within_ms has elapsed and we either never hit, or we
+	// Definitive result: within_ms has elapsed and we either never hit, or we
 	// hit but never held long enough. Hold-for failures still have a chance
 	// until within_ms; after that it's terminal.
-	if !s.passed && elapsed > time.Duration(s.exp.WithinMs)*time.Millisecond {
-		s.failed = true
+	if !s.passed && pastWithin {
+		finishChaosExpectation(s)
 	}
+}
+
+// finishChaosExpectation closes an expectation that has not passed or been
+// skipped: NOT_APPLICABLE when it declares not_applicable, the declared state
+// occurred (some tick had no client object while init was pending) and no
+// tick ever held a client object while pending; otherwise FAIL. A no-op on a
+// terminal expectation.
+func finishChaosExpectation(s *chaosExpState) {
+	if s.terminal() {
+		return
+	}
+	if s.exp.NotApplicable != nil && s.naTicks > 0 && !s.clientWhilePending {
+		s.notApplicable = true
+		return
+	}
+	s.failed = true
+}
+
+// chaosVerdictOf is a finished expectation's reported status.
+func chaosVerdictOf(s *chaosExpState) exprVerdict {
+	switch {
+	case s.passed:
+		return verdictPass
+	case s.skipped:
+		return verdictSkipped
+	case s.notApplicable:
+		return verdictNotApplicable
+	}
+	return verdictFail
 }
 
 // ----- toxiproxy admin client -----
@@ -608,21 +724,45 @@ func (p *chaosProbe) readyEventCount() int64 {
 	return p.readyEvents
 }
 
-// getString is the SDK's public string getter with a caller default: the live
-// value, or def when the SDK has no value for the key (including before the
-// client exists).
-func (p *chaosProbe) getString(key, def string) string {
+// errNoChaosClient is the leaf failure for a client.<getter> evaluated while
+// the runner holds no client object (ITD chaos/README.md Timeline rule 5).
+// No probe answers with a default when there is no client to ask: before
+// v2026.12.14 getString returned the caller default here, which passed case 7
+// of 00-boot-both-down-then-restore without calling the SDK.
+var errNoChaosClient = errors.New("no client object yet (init call has not returned)")
+
+// currentClient is the client object the runner holds, or nil.
+func (p *chaosProbe) currentClient() (*Client, error) {
 	p.mu.Lock()
 	c := p.client
 	p.mu.Unlock()
 	if c == nil {
-		return def
+		return nil, errNoChaosClient
+	}
+	return c, nil
+}
+
+// runnerState snapshots, under one lock, whether the runner holds a client
+// object and its record of the init call.
+func (p *chaosProbe) runnerState() chaosRunnerState {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return chaosRunnerState{hasClient: p.client != nil, initState: p.initStatus}
+}
+
+// getString is the SDK's public string getter with a caller default: the live
+// value, or def when the SDK has no value for the key. With no client object
+// it returns errNoChaosClient.
+func (p *chaosProbe) getString(key, def string) (string, error) {
+	c, err := p.currentClient()
+	if err != nil {
+		return "", err
 	}
 	v, ok, err := c.GetStringValue(key, nil)
 	if err != nil || !ok {
-		return def
+		return def, nil
 	}
-	return v
+	return v, nil
 }
 
 // chaosProbeClientOptions are the options every chaos rig passes so the probe
@@ -643,104 +783,90 @@ func (p *chaosProbe) setClient(c *Client) {
 	p.client = c
 }
 
-func (p *chaosProbe) connectionState() string {
-	p.mu.Lock()
-	c := p.client
-	p.mu.Unlock()
-	if c == nil {
-		return "initializing"
+func (p *chaosProbe) connectionState() (string, error) {
+	c, err := p.currentClient()
+	if err != nil {
+		return "", err
 	}
 	state := c.ConnectionState()
 	switch state {
 	case ConnStateInitializing, ConnStateConnected, ConnStateDisconnected, ConnStateFallingBack:
-		return string(state)
+		return string(state), nil
 	}
 	// The supervisor contract fixes these four values; report anything else
 	// so no expectation can match it.
-	return "invalid:" + string(state)
+	return "invalid:" + string(state), nil
 }
 
 // sdkMetric returns the probe's value for an SDK-side metric. known is false
 // for a metric name the probe does not implement, so the evaluator fails the
-// expectation loudly instead of comparing against a silent 0.
+// expectation loudly instead of comparing against a silent 0. With no client
+// object it returns errNoChaosClient.
 //
 // Sources: Layer 1 restarts and connect attempts are the Client's internal
 // workerMetrics (counted in sseClient.runLoop/connectOnce); callback errors
 // are the same workerMetrics (counted in the callback recover guards);
-// Layer 2 restarts are the supervisor's
-// WorkerRestartTotal("2"). Before the client exists every count is 0.
-func (p *chaosProbe) sdkMetric(name string, labels map[string]string) (value float64, known bool) {
-	p.mu.Lock()
-	c := p.client
-	p.mu.Unlock()
-	layer1 := func() int64 { return 0 }
-	layer2 := func() int64 { return 0 }
-	attempts := func() int64 { return 0 }
-	if c != nil {
-		c.mu.RLock()
-		sup := c.sup
-		c.mu.RUnlock()
-		layer1 = func() int64 {
-			n := c.metrics.restartTotal("")
-			if sup != nil {
-				n += sup.WorkerRestartTotal("1")
-			}
-			return n
+// Layer 2 restarts are the supervisor's WorkerRestartTotal("2").
+func (p *chaosProbe) sdkMetric(name string, labels map[string]string) (value float64, known bool, err error) {
+	c, err := p.currentClient()
+	if err != nil {
+		return 0, true, err
+	}
+	c.mu.RLock()
+	sup := c.sup
+	c.mu.RUnlock()
+	layer1 := func() int64 {
+		n := c.metrics.restartTotal("")
+		if sup != nil {
+			n += sup.WorkerRestartTotal("1")
 		}
-		layer2 = func() int64 {
-			if sup == nil {
-				return 0
-			}
-			return sup.WorkerRestartTotal("2")
+		return n
+	}
+	layer2 := func() int64 {
+		if sup == nil {
+			return 0
 		}
-		attempts = c.metrics.sseConnectAttempts.Load
+		return sup.WorkerRestartTotal("2")
 	}
 	switch name {
 	case "quonfig_sdk_worker_restart_total":
 		switch labels["layer"] {
 		case "1":
-			return float64(layer1()), true
+			return float64(layer1()), true, nil
 		case "2":
-			return float64(layer2()), true
+			return float64(layer2()), true, nil
 		case "":
-			return float64(layer1() + layer2()), true
+			return float64(layer1() + layer2()), true, nil
 		}
-		return 0, false
+		return 0, false, nil
 	case "quonfig_sse_connect_attempts_total":
-		return float64(attempts()), true
+		return float64(c.metrics.sseConnectAttempts.Load()), true, nil
 	case "quonfig_sdk_callback_errors_total":
 		// Callback panics recovered by the SDK (contract Test 5,
 		// qfg-6vno.26); "" sums every callback.
-		if c == nil {
-			return 0, true
-		}
-		return float64(c.metrics.callbackErrorTotal(labels["callback"])), true
+		return float64(c.metrics.callbackErrorTotal(labels["callback"])), true, nil
 	}
-	return 0, false
+	return 0, false, nil
 }
 
-func (p *chaosProbe) fallbackPollerActive() bool {
-	p.mu.Lock()
-	c := p.client
-	p.mu.Unlock()
-	if c == nil {
-		return false
+func (p *chaosProbe) fallbackPollerActive() (bool, error) {
+	c, err := p.currentClient()
+	if err != nil {
+		return false, err
 	}
-	return c.FallbackPollerActive()
+	return c.FallbackPollerActive(), nil
 }
 
-func (p *chaosProbe) lastSuccessfulRefreshMs() int64 {
-	p.mu.Lock()
-	c := p.client
-	p.mu.Unlock()
-	if c == nil {
-		return 0
+func (p *chaosProbe) lastSuccessfulRefreshMs() (int64, error) {
+	c, err := p.currentClient()
+	if err != nil {
+		return 0, err
 	}
 	last := c.LastSuccessfulRefresh()
 	if last.IsZero() {
-		return 0
+		return 0, nil
 	}
-	return last.UnixMilli()
+	return last.UnixMilli(), nil
 }
 
 // processStillAlive is true by construction, and that is a real observation:
@@ -752,56 +878,61 @@ func (p *chaosProbe) processStillAlive() bool {
 }
 
 // ---- failover + ordering observability (read the public accessors added for
-// this epic; nil-safe before the client is constructed) ----
+// this epic; errNoChaosClient before the client is constructed) ----
 
-func (p *chaosProbe) ready() bool {
-	p.mu.Lock()
-	c := p.client
-	p.mu.Unlock()
-	if c == nil {
-		return false
+func (p *chaosProbe) ready() (bool, error) {
+	c, err := p.currentClient()
+	if err != nil {
+		return false, err
 	}
-	return c.Ready()
+	return c.Ready(), nil
 }
 
-func (p *chaosProbe) resolvedFrom() string {
-	p.mu.Lock()
-	c := p.client
-	p.mu.Unlock()
-	if c == nil {
-		return ""
+func (p *chaosProbe) resolvedFrom() (string, error) {
+	c, err := p.currentClient()
+	if err != nil {
+		return "", err
 	}
-	return c.ResolvedFrom()
+	return c.ResolvedFrom(), nil
 }
 
-func (p *chaosProbe) heldGeneration() int {
-	p.mu.Lock()
-	c := p.client
-	p.mu.Unlock()
-	if c == nil {
-		return 0
+func (p *chaosProbe) heldGeneration() (int, error) {
+	c, err := p.currentClient()
+	if err != nil {
+		return 0, err
 	}
-	return c.HeldGeneration()
+	return c.HeldGeneration(), nil
 }
 
-func (p *chaosProbe) configInstallCount() int {
-	p.mu.Lock()
-	c := p.client
-	p.mu.Unlock()
-	if c == nil {
-		return 0
+func (p *chaosProbe) configInstallCount() (int, error) {
+	c, err := p.currentClient()
+	if err != nil {
+		return 0, err
 	}
-	return c.ConfigInstallCount()
+	return c.ConfigInstallCount(), nil
 }
 
-func (p *chaosProbe) sseFailedOverToSecondary() bool {
-	p.mu.Lock()
-	c := p.client
-	p.mu.Unlock()
-	if c == nil {
-		return false
+func (p *chaosProbe) sseFailedOverToSecondary() (bool, error) {
+	c, err := p.currentClient()
+	if err != nil {
+		return false, err
 	}
-	return c.SSEFailedOverToSecondary()
+	return c.SSEFailedOverToSecondary(), nil
+}
+
+// summary is the end-of-scenario state line. It is log output only, never an
+// expectation result, and says so when there is no client object.
+func (p *chaosProbe) summary() string {
+	c, err := p.currentClient()
+	if err != nil {
+		return "client=none (" + err.Error() + ")"
+	}
+	state, _ := p.connectionState()
+	layer1, _, _ := p.sdkMetric("quonfig_sdk_worker_restart_total", map[string]string{"layer": "1"})
+	last, _ := p.lastSuccessfulRefreshMs()
+	return fmt.Sprintf("state=%s ready=%v resolvedFrom=%q heldGeneration=%d installs=%d sseFailedOverToSecondary=%v sdkMetric.layer1=%v fallback=%v lastRefreshMs=%v",
+		state, c.Ready(), c.ResolvedFrom(), c.HeldGeneration(), c.ConfigInstallCount(),
+		c.SSEFailedOverToSecondary(), layer1, c.FallbackPollerActive(), last)
 }
 
 func (p *chaosProbe) sdkLogMatches(level string, re *regexp.Regexp) int {
@@ -877,6 +1008,10 @@ const (
 	// as PASS. Inside AND/OR a skipped leaf is neutral: it neither satisfies
 	// nor fails the compound, and the other leaves are still enforced.
 	verdictSkipped
+	// verdictNotApplicable is a finished expectation's status only, never an
+	// expression's: the declared not_applicable state held for its whole
+	// window (Timeline rule 5). Never counted as PASS, never labelled SKIPPED.
+	verdictNotApplicable
 )
 
 func (v exprVerdict) String() string {
@@ -885,6 +1020,8 @@ func (v exprVerdict) String() string {
 		return "pass"
 	case verdictSkipped:
 		return "skipped"
+	case verdictNotApplicable:
+		return "not applicable"
 	}
 	return "fail"
 }
@@ -980,6 +1117,9 @@ type chaosSkipTally struct {
 	order   []string
 	counts  map[string]int
 	reasons map[string]string
+	// notApplicable counts expectations that finished NOT_APPLICABLE
+	// (Timeline rule 5), reported on their own line.
+	notApplicable int
 }
 
 func newChaosSkipTally() *chaosSkipTally {
@@ -1012,15 +1152,23 @@ func (t *chaosSkipTally) report(tb testing.TB) {
 	for _, e := range t.order {
 		tb.Logf("  SKIPPED x%d  %s — %s", t.counts[e], e, t.reasons[e])
 	}
+	tb.Logf("not applicable: %d", t.notApplicable)
 }
 
 // reportChaosExpectation logs one expectation's final outcome and records its
 // skipped leaves in the tally. A FAIL calls t.Errorf so red shows up in
-// `go test` output; a SKIP is logged with its reason and never counts as PASS.
-func reportChaosExpectation(t *testing.T, tally *chaosSkipTally, idx int, exp chaosExpectation, verdict exprVerdict, hitAt time.Duration, lastReason string, notes []skipNote) {
+// `go test` output; a SKIP is logged with its reason and never counts as PASS;
+// a NOT_APPLICABLE is logged with the scenario's not_applicable.reason and
+// counted on its own.
+func reportChaosExpectation(t testing.TB, tally *chaosSkipTally, idx int, exp chaosExpectation, verdict exprVerdict, hitAt time.Duration, lastReason string, notes []skipNote) {
 	t.Helper()
 	tally.record(notes)
 	switch verdict {
+	case verdictNotApplicable:
+		tally.mu.Lock()
+		tally.notApplicable++
+		tally.mu.Unlock()
+		t.Logf("NOT_APPLICABLE  exp[%d] within=%dms hold=%dms: %s  — %s: %s", idx, exp.WithinMs, exp.MustHoldForMs, exp.Assert, exp.NotApplicable.When, exp.NotApplicable.Reason)
 	case verdictPass:
 		suffix := ""
 		if len(notes) > 0 {
@@ -1097,7 +1245,10 @@ func leafResult(ok bool, why string) exprResult {
 func evalLeaf(expr string, ec *evalCtx) exprResult {
 	expr = strings.TrimSpace(expr)
 	if m := reConnStateEq.FindStringSubmatch(expr); m != nil {
-		got := ec.probe.connectionState()
+		got, err := ec.probe.connectionState()
+		if err != nil {
+			return leafResult(false, expr+": "+err.Error())
+		}
 		want := m[2]
 		switch m[1] {
 		case "==":
@@ -1110,11 +1261,17 @@ func evalLeaf(expr string, ec *evalCtx) exprResult {
 	}
 	if m := reReady.FindStringSubmatch(expr); m != nil {
 		want := m[1] == "true"
-		got := ec.probe.ready()
+		got, err := ec.probe.ready()
+		if err != nil {
+			return leafResult(false, expr+": "+err.Error())
+		}
 		return leafResult(got == want, fmt.Sprintf("ready=%v want %v", got, want))
 	}
 	if m := reResolvedFrom.FindStringSubmatch(expr); m != nil {
-		got := ec.probe.resolvedFrom()
+		got, err := ec.probe.resolvedFrom()
+		if err != nil {
+			return leafResult(false, expr+": "+err.Error())
+		}
 		want := m[2]
 		switch m[1] {
 		case "==":
@@ -1124,25 +1281,39 @@ func evalLeaf(expr string, ec *evalCtx) exprResult {
 		}
 	}
 	if m := reHeldGen.FindStringSubmatch(expr); m != nil {
-		got := int64(ec.probe.heldGeneration())
+		g, err := ec.probe.heldGeneration()
+		if err != nil {
+			return leafResult(false, expr+": "+err.Error())
+		}
+		got := int64(g)
 		want, _ := strconv.ParseInt(m[2], 10, 64)
 		ok := compareInt(m[1], got, want)
 		return leafResult(ok, fmt.Sprintf("heldGeneration=%d %s %d", got, m[1], want))
 	}
 	if m := reInstallCnt.FindStringSubmatch(expr); m != nil {
-		got := int64(ec.probe.configInstallCount())
+		n, err := ec.probe.configInstallCount()
+		if err != nil {
+			return leafResult(false, expr+": "+err.Error())
+		}
+		got := int64(n)
 		want, _ := strconv.ParseInt(m[2], 10, 64)
 		ok := compareInt(m[1], got, want)
 		return leafResult(ok, fmt.Sprintf("configInstallCount=%d %s %d", got, m[1], want))
 	}
 	if m := reSSEFailover.FindStringSubmatch(expr); m != nil {
 		want := m[1] == "true"
-		got := ec.probe.sseFailedOverToSecondary()
+		got, err := ec.probe.sseFailedOverToSecondary()
+		if err != nil {
+			return leafResult(false, expr+": "+err.Error())
+		}
 		return leafResult(got == want, fmt.Sprintf("sseFailedOverToSecondary=%v want %v", got, want))
 	}
 	if m := reFallbackEq.FindStringSubmatch(expr); m != nil {
 		want := m[1] == "true"
-		got := ec.probe.fallbackPollerActive()
+		got, err := ec.probe.fallbackPollerActive()
+		if err != nil {
+			return leafResult(false, expr+": "+err.Error())
+		}
 		return leafResult(got == want, fmt.Sprintf("fallbackPollerActive=%v want %v", got, want))
 	}
 	if m := reProcAliveEq.FindStringSubmatch(expr); m != nil {
@@ -1152,7 +1323,10 @@ func evalLeaf(expr string, ec *evalCtx) exprResult {
 	}
 	if m := reLastRefresh.FindStringSubmatch(expr); m != nil {
 		ago, _ := strconv.Atoi(m[2])
-		last := ec.probe.lastSuccessfulRefreshMs()
+		last, err := ec.probe.lastSuccessfulRefreshMs()
+		if err != nil {
+			return leafResult(false, expr+": "+err.Error())
+		}
 		threshold := time.Now().UnixMilli() - int64(ago)
 		ok := compareInt(m[1], last, threshold)
 		return leafResult(ok, fmt.Sprintf("lastSuccessfulRefresh=%d %s (now()-%d)=%d", last, m[1], ago, threshold))
@@ -1162,7 +1336,10 @@ func evalLeaf(expr string, ec *evalCtx) exprResult {
 		if m[2] != "" {
 			labels[m[2]] = m[3]
 		}
-		got, known := ec.probe.sdkMetric(m[1], labels)
+		got, known, err := ec.probe.sdkMetric(m[1], labels)
+		if err != nil {
+			return leafResult(false, expr+": "+err.Error())
+		}
 		if !known {
 			return exprResult{verdict: verdictFail, why: fmt.Sprintf("unknown sdkMetric %q: the chaos probe does not implement it", m[1])}
 		}
@@ -1195,7 +1372,10 @@ func evalLeaf(expr string, ec *evalCtx) exprResult {
 		return leafResult(ok, fmt.Sprintf("initState=%q %s %q", got, m[1], m[2]))
 	}
 	if m := reGetString.FindStringSubmatch(expr); m != nil {
-		got := ec.probe.getString(m[1], m[2])
+		got, err := ec.probe.getString(m[1], m[2])
+		if err != nil {
+			return leafResult(false, expr+": "+err.Error())
+		}
 		ok := (got == m[4]) == (m[3] == "==")
 		return leafResult(ok, fmt.Sprintf("getString(%s)=%q %s %q", m[1], got, m[3], m[4]))
 	}

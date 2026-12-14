@@ -42,7 +42,17 @@ v3.0.0 (qfg-8seuf.29.7). The module path is now `github.com/quonfig/sdk-go/v3`.
 
 ### Tests
 
-- CI pins integration-test-data at `v2026.12.10` (drops the `decryptWith`
+- CI pins integration-test-data at `v2026.12.14`. The chaos harness accepts
+  the `not_applicable` expectation key and implements Timeline rule 5: case 7
+  of `00-boot-both-down-then-restore` (a getter on a client held while a
+  `wait` init is pending) reports NOT_APPLICABLE with the scenario's reason,
+  because `NewClient` returns no client object until init decides. The
+  status is never PASS or SKIPPED and is counted on its own in the run
+  summary. The probe no longer answers a `client.<getter>` leaf when there is
+  no client object (it used to return the caller default, which passed case
+  7 without calling the SDK); such a leaf now fails. Harness only; no library
+  code changed.
+- CI pinned integration-test-data at `v2026.12.10` (drops the `decryptWith`
   cases, adds the qf1 future-entry vectors and pre-ready getter cases); the
   generated fixtures are regenerated from it. `scripts/generate-fixtures.sh`
   runs the generator and moves its sdk-go import to `/v3`, until the

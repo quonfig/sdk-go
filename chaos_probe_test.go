@@ -26,7 +26,10 @@ func TestChaosProbeLayer2RestartsComeFromSupervisor(t *testing.T) {
 
 	p := newChaosProbe()
 	p.setClient(c)
-	got, known := p.sdkMetric("quonfig_sdk_worker_restart_total", map[string]string{"layer": "2"})
+	got, known, err := p.sdkMetric("quonfig_sdk_worker_restart_total", map[string]string{"layer": "2"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !known || got != 2 {
 		t.Fatalf("layer=2 restarts = %v (known=%v), want 2 from the supervisor counter", got, known)
 	}
@@ -91,7 +94,10 @@ func failingStreamClient(t *testing.T, p *chaosProbe, attempts int32) *Client {
 func TestChaosProbeConnectAttemptsCountFailedAttempts(t *testing.T) {
 	p := newChaosProbe()
 	failingStreamClient(t, p, 5)
-	got, known := p.sdkMetric("quonfig_sse_connect_attempts_total", nil)
+	got, known, err := p.sdkMetric("quonfig_sse_connect_attempts_total", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !known || got < 5 {
 		t.Fatalf("connect attempts = %v (known=%v) after >= 5 failed attempts, want >= 5", got, known)
 	}
@@ -103,7 +109,10 @@ func TestChaosProbeConnectAttemptsCountFailedAttempts(t *testing.T) {
 func TestChaosProbeLayer1RestartsComeFromSSEWorker(t *testing.T) {
 	p := newChaosProbe()
 	failingStreamClient(t, p, 5)
-	got, known := p.sdkMetric("quonfig_sdk_worker_restart_total", map[string]string{"layer": "1"})
+	got, known, err := p.sdkMetric("quonfig_sdk_worker_restart_total", map[string]string{"layer": "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !known || got < 4 {
 		t.Fatalf("layer=1 restarts = %v (known=%v) after >= 5 failed attempts, want >= 4", got, known)
 	}
@@ -114,7 +123,11 @@ func TestChaosProbeLayer1RestartsComeFromSSEWorker(t *testing.T) {
 func TestChaosProbeConnectionStateIsContractVocabulary(t *testing.T) {
 	p := newChaosProbe()
 	failingStreamClient(t, p, 2)
-	switch s := p.connectionState(); s {
+	s, err := p.connectionState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch s {
 	case "initializing", "connected", "disconnected", "falling_back":
 	default:
 		t.Fatalf("connectionState() = %q, not a supervisor-contract value", s)

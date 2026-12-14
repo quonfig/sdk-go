@@ -74,7 +74,9 @@ jobs:
           # (qfg-8seuf.9) came in v2026.11.30.
           # v2026.12.10 drops the decryptWith cases, adds qf1 future-entry vectors
           # and pre-ready getter cases (SDK 3.0 wave, qfg-8seuf.29).
-          ref: v2026.12.10
+          # v2026.12.14 adds the not_applicable expectation key (case 7, Timeline
+          # rule 5).
+          ref: v2026.12.14
 
       - name: Checkout api-delivery
         # api-delivery is private; the default GITHUB_TOKEN cannot read
