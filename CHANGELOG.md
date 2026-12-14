@@ -4,6 +4,8 @@ All notable changes to the Quonfig Go SDK are documented here.
 
 ## Unreleased
 
+## 3.0.0 - 2026-12-14
+
 v3.0.0 (qfg-8seuf.29.7). The module path is now `github.com/quonfig/sdk-go/v3`.
 
 ### BREAKING
