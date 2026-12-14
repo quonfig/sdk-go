@@ -20,7 +20,7 @@ func TestChaosExprInitFailureVocabulary(t *testing.T) {
 	for expr, want := range map[string]exprVerdict{
 		"client.initState() == 'pending'":  verdictPass,
 		"client.initState() == 'returned'": verdictFail,
-		getExpr:                            verdictPass, // no client yet: the caller default
+		getExpr:                            verdictFail, // no client object yet: nothing to ask (Timeline rule 5)
 		"client.readyEventCount() >= 1":    verdictFail,
 		"client.readyEventCount() == 0":    verdictPass,
 	} {

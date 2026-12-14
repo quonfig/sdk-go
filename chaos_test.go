@@ -302,11 +302,11 @@ func runChaosScenario(t *testing.T, tp *toxiproxyClient, run chaosScenarioRun, h
 	for now := time.Now(); now.Before(deadline); now = <-ticker.C {
 		elapsed := now.Sub(baseline)
 		for _, s := range states {
-			stepChaosExpectation(s, now, elapsed, func() exprResult { return evaluate(s.exp.Assert, ec) })
+			stepChaosExpectation(s, now, elapsed, probe.runnerState(), func() exprResult { return evaluate(s.exp.Assert, ec) })
 		}
 		allTerminal := true
 		for _, s := range states {
-			if !s.passed && !s.failed && !s.skipped {
+			if !s.terminal() {
 				allTerminal = false
 				break
 			}
@@ -316,38 +316,32 @@ func runChaosScenario(t *testing.T, tp *toxiproxyClient, run chaosScenarioRun, h
 		}
 	}
 
-	// Anything still not passed at this point is a fail.
+	// Anything still not terminal at this point is a fail, or NOT_APPLICABLE
+	// under Timeline rule 5.
 	for _, s := range states {
-		if !s.passed && !s.skipped {
-			s.failed = true
-		}
+		finishChaosExpectation(s)
 	}
 
 	// Report — failed expectations fail the test so the red proof shows up
-	// in `go test` output; skipped ones are logged with their reason.
-	passCount, failCount, skipCount := 0, 0, 0
+	// in `go test` output; skipped ones are logged with their reason, not
+	// applicable ones with the scenario's not_applicable.reason.
+	passCount, failCount, skipCount, naCount := 0, 0, 0, 0
 	for i, s := range states {
-		verdict := verdictFail
-		switch {
-		case s.passed:
+		verdict := chaosVerdictOf(s)
+		switch verdict {
+		case verdictPass:
 			passCount++
-			verdict = verdictPass
-		case s.skipped:
+		case verdictSkipped:
 			skipCount++
-			verdict = verdictSkipped
+		case verdictNotApplicable:
+			naCount++
 		default:
 			failCount++
 		}
 		reportChaosExpectation(t, tally, i, s.exp, verdict, s.hitAt, s.lastReason, s.skipNotes)
 	}
-	layer1, _ := probe.sdkMetric("quonfig_sdk_worker_restart_total", map[string]string{"layer": "1"})
-	t.Logf("scenario summary: %d passed, %d failed, %d skipped (state=%s, sdkMetric.layer1=%v, fallback=%v, lastRefreshMs=%v)",
-		passCount, failCount, skipCount,
-		probe.connectionState(),
-		layer1,
-		probe.fallbackPollerActive(),
-		probe.lastSuccessfulRefreshMs(),
-	)
+	t.Logf("scenario summary: %d passed, %d failed, %d skipped, %d not applicable (%s)",
+		passCount, failCount, skipCount, naCount, probe.summary())
 }
 
 // startChaosAPIDelivery builds and starts api-delivery on the given port in

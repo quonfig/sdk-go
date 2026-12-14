@@ -34,14 +34,14 @@ func TestChaosExprServerMetricIsSkippedNotSilentZero(t *testing.T) {
 // In a compound (scenario 02), the skipped leaf is neutral and the other leaf
 // is still enforced.
 func TestChaosExprSkippedLeafIsNeutralInAND(t *testing.T) {
-	ec := &evalCtx{probe: newChaosProbe()} // no client: connectionState() == "initializing"
+	ec := &evalCtx{probe: newChaosProbe()}
 
-	pass := evaluate("client.connectionState() == 'initializing' AND "+lagExpr, ec)
+	pass := evaluate("client.processStillAlive() == true AND "+lagExpr, ec)
 	if pass.verdict != verdictPass || len(pass.skipped) != 1 {
 		t.Fatalf("AND with true leaf: verdict=%s skipped=%v, want pass with 1 skipped leaf", pass.verdict, pass.skipped)
 	}
 
-	fail := evaluate("client.connectionState() == 'connected' AND "+lagExpr, ec)
+	fail := evaluate("client.processStillAlive() == false AND "+lagExpr, ec)
 	if fail.verdict != verdictFail {
 		t.Fatalf("AND with false leaf: verdict=%s why=%q, want fail", fail.verdict, fail.why)
 	}
@@ -55,10 +55,10 @@ func TestChaosExprSkippedLeafIsNeutralInAND(t *testing.T) {
 func TestChaosExprSkippedLeafIsNeutralInOR(t *testing.T) {
 	ec := &evalCtx{probe: newChaosProbe()}
 
-	if r := evaluate("client.connectionState() == 'connected' OR "+lagExpr, ec); r.verdict != verdictFail {
+	if r := evaluate("client.processStillAlive() == false OR "+lagExpr, ec); r.verdict != verdictFail {
 		t.Fatalf("OR with false leaf: verdict=%s, want fail (skipped leaf must not satisfy OR)", r.verdict)
 	}
-	if r := evaluate("client.connectionState() == 'initializing' OR "+lagExpr, ec); r.verdict != verdictPass {
+	if r := evaluate("client.processStillAlive() == true OR "+lagExpr, ec); r.verdict != verdictPass {
 		t.Fatalf("OR with true leaf: verdict=%s, want pass", r.verdict)
 	}
 	if r := evaluate(lagExpr+" OR "+lagExpr, ec); r.verdict != verdictSkipped {
@@ -69,7 +69,9 @@ func TestChaosExprSkippedLeafIsNeutralInOR(t *testing.T) {
 // An SDK metric the probe does not implement must fail loudly, not compare
 // against a silent 0.
 func TestChaosExprUnknownSDKMetricFailsLoudly(t *testing.T) {
-	ec := &evalCtx{probe: newChaosProbe()}
+	p := newChaosProbe()
+	p.setClient(&Client{})
+	ec := &evalCtx{probe: p}
 	r := evaluate("client.sdkMetric('quonfig_no_such_metric_total') == 0", ec)
 	if r.verdict != verdictFail || !strings.Contains(r.why, "unknown sdkMetric") {
 		t.Fatalf("verdict=%s why=%q, want fail with 'unknown sdkMetric'", r.verdict, r.why)

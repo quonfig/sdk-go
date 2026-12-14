@@ -266,7 +266,7 @@ func evalRigExpectations(t *testing.T, run chaosScenarioRun, baseline time.Time,
 		elapsed := now.Sub(baseline)
 		allTerminal := true
 		for _, s := range states {
-			stepChaosExpectation(s, now, elapsed, func() exprResult { return evaluate(s.exp.Assert, ec) })
+			stepChaosExpectation(s, now, elapsed, probe.runnerState(), func() exprResult { return evaluate(s.exp.Assert, ec) })
 			if !s.terminal() {
 				allTerminal = false
 			}
@@ -277,20 +277,10 @@ func evalRigExpectations(t *testing.T, run chaosScenarioRun, baseline time.Time,
 	}
 
 	for i, s := range states {
-		verdict := verdictFail
-		switch {
-		case s.passed:
-			verdict = verdictPass
-		case s.skipped:
-			verdict = verdictSkipped
-		default:
-			s.failed = true
-		}
-		reportChaosExpectation(t, tally, i, s.exp, verdict, s.hitAt, s.lastReason, s.skipNotes)
+		finishChaosExpectation(s)
+		reportChaosExpectation(t, tally, i, s.exp, chaosVerdictOf(s), s.hitAt, s.lastReason, s.skipNotes)
 	}
-	t.Logf("scenario summary: state=%s ready=%v resolvedFrom=%q heldGeneration=%d installs=%d sseFailedOverToSecondary=%v",
-		probe.connectionState(), probe.ready(), probe.resolvedFrom(),
-		probe.heldGeneration(), probe.configInstallCount(), probe.sseFailedOverToSecondary())
+	t.Logf("scenario summary: %s", probe.summary())
 }
 
 // applyFailoverInject maps a failover-rig inject alias to a self-restoring

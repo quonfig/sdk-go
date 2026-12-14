@@ -26,7 +26,7 @@ func drive(exp chaosExpectation, until time.Duration, truth func(time.Duration) 
 	base := time.Unix(0, 0)
 	s := &chaosExpState{exp: exp}
 	for el := time.Duration(0); el <= until; el += chaosTick {
-		stepChaosExpectation(s, base.Add(el), el, func() exprResult { return truth(el) })
+		stepChaosExpectation(s, base.Add(el), el, chaosRunnerState{hasClient: true}, func() exprResult { return truth(el) })
 		if s.terminal() {
 			return s, el
 		}
@@ -103,7 +103,7 @@ func TestChaosStepServerMetricWithAfterMsIsSkipped(t *testing.T) {
 	base := time.Unix(0, 0)
 	s := &chaosExpState{exp: exp}
 	for el := time.Duration(0); el <= 5000*time.Millisecond && !s.terminal(); el += chaosTick {
-		stepChaosExpectation(s, base.Add(el), el, func() exprResult { return evaluate(exp.Assert, ec) })
+		stepChaosExpectation(s, base.Add(el), el, chaosRunnerState{}, func() exprResult { return evaluate(exp.Assert, ec) })
 	}
 	if !s.skipped || s.passed || s.failed {
 		t.Fatalf("want SKIPPED, got %+v", s)
@@ -153,7 +153,8 @@ tests:
 }
 
 // Every scenario in the pinned ITD checkout loads under the strict loader, and
-// at least one carries after_ms (so the field is really being decoded).
+// at least one carries after_ms and one not_applicable (so the fields are
+// really being decoded).
 func TestChaosLoaderParsesPinnedScenarios(t *testing.T) {
 	root := filepath.Join(chaosProjectRoot(), "integration-test-data", "chaos")
 	var files []string
@@ -164,7 +165,7 @@ func TestChaosLoaderParsesPinnedScenarios(t *testing.T) {
 	if len(files) == 0 {
 		t.Skipf("no scenarios under %s", root)
 	}
-	sawAfter := false
+	sawAfter, sawNA := false, false
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {
@@ -180,10 +181,16 @@ func TestChaosLoaderParsesPinnedScenarios(t *testing.T) {
 				if e.AfterMs > 0 {
 					sawAfter = true
 				}
+				if e.NotApplicable != nil {
+					sawNA = true
+				}
 			}
 		}
 	}
 	if !sawAfter {
 		t.Errorf("no scenario under %s carries after_ms; is the ITD checkout older than v2026.10.16.2?", root)
+	}
+	if !sawNA {
+		t.Errorf("no scenario under %s carries not_applicable; is the ITD checkout older than v2026.12.14?", root)
 	}
 }
