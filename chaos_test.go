@@ -228,8 +228,7 @@ func runChaosScenario(t *testing.T, tp *toxiproxyClient, run chaosScenarioRun, h
 				probe.setInitState("raised")
 				return
 			}
-			probe.setClient(client)
-			probe.setInitState("returned")
+			probe.bindReturnedClient(client)
 			t.Logf("[%6dms] init returned", time.Since(baseline).Milliseconds())
 		}()
 		t.Cleanup(func() {

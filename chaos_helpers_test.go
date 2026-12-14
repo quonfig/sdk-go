@@ -742,6 +742,19 @@ func (p *chaosProbe) currentClient() (*Client, error) {
 	return c, nil
 }
 
+// bindReturnedClient records a returned init call: it binds the client and
+// sets initState to 'returned' under one lock, so runnerState never sees a
+// client object while init is still 'pending'. Two separate steps would let a
+// tick land between them, make case 7 of 00-boot-both-down-then-restore
+// applicable (Timeline rule 5) and fail it.
+func (p *chaosProbe) bindReturnedClient(c *Client) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.client = c
+	p.initStatus = "returned"
+	p.initReturned = true
+}
+
 // runnerState snapshots, under one lock, whether the runner holds a client
 // object and its record of the init call.
 func (p *chaosProbe) runnerState() chaosRunnerState {

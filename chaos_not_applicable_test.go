@@ -305,3 +305,38 @@ func (r *recordingTB) Errorf(format string, args ...any) {
 	r.failed = true
 	r.lines = append(r.lines, fmt.Sprintf(format, args...))
 }
+
+// The init goroutine binds the client and flips initState to 'returned' in
+// one step, and runnerState reads both together, so no tick can observe a
+// client object while init is still 'pending' (that would make case 7
+// applicable on go and fail it).
+func TestChaosProbeBindReturnedClientIsAtomic(t *testing.T) {
+	for i := 0; i < 20000; i++ {
+		p := newChaosProbe()
+		p.setInitState("pending")
+		done := make(chan struct{})
+		seen := make(chan bool, 1)
+		go func() {
+			bad := false
+			for {
+				select {
+				case <-done:
+					seen <- bad
+					return
+				default:
+				}
+				if rs := p.runnerState(); rs.hasClient && rs.initState == "pending" {
+					bad = true
+				}
+			}
+		}()
+		p.bindReturnedClient(&Client{})
+		for j := 0; j < 50; j++ {
+			p.runnerState()
+		}
+		close(done)
+		if <-seen {
+			t.Fatalf("iteration %d: a tick saw a client object while initState was 'pending'", i)
+		}
+	}
+}
