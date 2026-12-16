@@ -410,15 +410,6 @@ func TestDecryptOnly(t *testing.T) {
 	}
 }
 
-// qf2ReaderDiffers lists the qf1 negative vectors a qf2-capable reader
-// answers differently, and its answer. version-qf2 is "qf2" + the rest of a
-// qf1 string: the reader sends it to the qf2 path (qf2 spec 8), where the
-// 64-byte payload is below 1136 bytes, so it is malformed, as the Go
-// reference gives. qf2 spec section 16 item 7 leaves this vector OPEN
-// (rename it version-qf3, or let qf2 readers skip it); until that is decided
-// the test pins both answers.
-var qf2ReaderDiffers = map[string]Class{"version-qf2": Malformed}
-
 // TestNegative requires the exact error class for every negative vector under
 // the spec's reader order (3.5, 6.2, 8). The mustReject ones are authentic
 // except for the rule they test, so a reader missing that rule decrypts them.
@@ -429,18 +420,6 @@ func TestNegative(t *testing.T) {
 	}
 	for _, c := range v.Negative {
 		t.Run(c.Name, func(t *testing.T) {
-			if want, ok := qf2ReaderDiffers[c.Name]; ok {
-				// The qf1 parser still says what the vector expects; the
-				// reader dispatches the qf2: prefix to the qf2 path first.
-				if _, perr := Parse(c.Ciphertext); string(classOf(perr)) != c.ExpectedError {
-					t.Fatalf("qf1 Parse: %v, want %s", perr, c.ExpectedError)
-				}
-				_, err := NewReader(mapLookup(c.Env)).Decrypt(c.Ciphertext)
-				if !strings.HasPrefix(fmt.Sprint(err), "qf2 "+string(want)+": ") {
-					t.Fatalf("qf2-capable reader: %v, want qf2 %s", err, want)
-				}
-				return
-			}
 			rec := &recordingLookup{env: c.Env}
 			got, err := NewReader(rec.lookup).Decrypt(c.Ciphertext)
 			if err == nil {
