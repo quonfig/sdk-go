@@ -121,6 +121,21 @@ func withoutXWing(t *testing.T) {
 	t.Cleanup(func() { xwingAvailable = prev })
 }
 
+// TestXWingCompiledInWhenRequired stops a build that has lost X-Wing from
+// passing CI with every X-Wing test skipped. The X-Wing tests skip, and the
+// generated `requires: xwing` cases take their "DEFAULT" branch, whenever
+// XWingAvailable() is false. CI's default Test step sets
+// QUONFIG_REQUIRE_XWING=1, so there a build without X-Wing fails here instead
+// of going green. The quonfig_noxwing step leaves it unset.
+func TestXWingCompiledInWhenRequired(t *testing.T) {
+	if os.Getenv("QUONFIG_REQUIRE_XWING") != "1" {
+		t.Skip("QUONFIG_REQUIRE_XWING is not 1")
+	}
+	if !XWingAvailable() {
+		t.Fatalf("QUONFIG_REQUIRE_XWING=1 but this build has no X-Wing (xwingBuilt=%v); the X-Wing tests would all skip", xwingBuilt)
+	}
+}
+
 // qf2SecretFragments is secretFragments for both formats: every window of
 // every private entry body in env and in both vector files, and of every
 // private key's bytes.
