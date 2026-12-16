@@ -28,16 +28,19 @@ var ErrMissingEnvVar = errors.New("missing_env_var")
 // ErrUnableToCoerce is returned when an ENV_VAR-provided config cannot be coerced to the target type.
 var ErrUnableToCoerce = errors.New("unable_to_coerce_env_var")
 
-// ErrUnableToDecrypt is returned when a value cannot be decrypted: a qf1
-// secret whose keyset env var is missing or invalid, whose key this runtime
-// does not hold, or that fails to parse or authenticate.
+// ErrUnableToDecrypt is returned when a value cannot be decrypted: a qf1 or
+// qf2 secret whose keyset env var is missing or invalid, whose key this
+// runtime does not hold, that fails to parse or authenticate, or (qf2) that
+// this build cannot read because it was built with Go before 1.24
+// (unsupported_runtime).
 //
 // Detect it with errors.Is(err, ErrUnableToDecrypt); that is the stable
 // contract. The message reads
 //
 //	unable_to_decrypt: config "<key>": qf1 <class>: <detail>
 //
-// for a qf1 failure (class is one of the qf1 spec's reader classes, such as
+// for a qf1 failure, with qf2 in place of qf1 for a qf2 value (class is one of
+// the spec's reader classes, such as
 // keyset_missing or key_not_held; the detail names the keyset and the
 // fingerprints, never key material or the value). The text is for people,
 // not for matching. A qf1 failure wraps two errors (ErrUnableToDecrypt and
@@ -51,10 +54,10 @@ var ErrUnableToDecrypt = errors.New("unable_to_decrypt")
 // conversions are int to double, and a whole double within +/-(2^53-1) to int.
 var ErrTypeMismatch = errors.New("type_mismatch")
 
-// newSecretsReader returns the qf1 reader for a client whose env lookup is
-// lookup (nil means the process environment). logger receives the one
-// warning a keyset parse emits when it skips future-version private entries
-// (qf2-priv-... and later, spec 6.2 step 4); it may be nil.
+// newSecretsReader returns the qf1 and qf2 reader for a client whose env
+// lookup is lookup (nil means the process environment). logger receives the
+// one warning a keyset parse emits when it skips future-version private
+// entries (qf3-priv-... and later, qf2 spec 6.2 step 4); it may be nil.
 func newSecretsReader(lookup EnvLookupFunc, logger *slog.Logger) *qf1.Reader {
 	if lookup == nil {
 		lookup = os.LookupEnv
@@ -95,7 +98,7 @@ type Client struct {
 	resolver  ValueResolver
 	envID     string // environment ID for evaluation (e.g. "Production")
 
-	// secrets reads qf1 secret values. It lives for the client so its parsed
+	// secrets reads qf1 and qf2 secret values. It lives for the client so its parsed
 	// keyset cache survives envelope installs; keysets are read lazily from
 	// EnvLookup on the first get of a secret, never at startup.
 	secrets *qf1.Reader

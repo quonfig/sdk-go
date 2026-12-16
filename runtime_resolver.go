@@ -18,7 +18,7 @@ type runtimeResolver struct {
 }
 
 // newRuntimeResolver builds the resolver for one installed store. secrets is
-// the client's qf1 reader; it outlives installs so its keyset cache does too.
+// the client's secrets reader (qf1 and qf2); it outlives installs so its keyset cache does too.
 func newRuntimeResolver(store configStore, secrets *qf1.Reader, envLookup EnvLookupFunc) *runtimeResolver {
 	if envLookup == nil {
 		envLookup = os.LookupEnv
@@ -55,13 +55,13 @@ func (r *runtimeResolver) isSecret(configKey string) bool {
 }
 
 // resolveSecret decrypts a value of a secret document lazily, on get (qf1
-// spec 8). A failure fails only this get (9.3) and wraps ErrUnableToDecrypt;
-// the qf1 error text names keyset and fingerprints, never key material, the
+// and qf2 spec 8). A failure fails only this get (9.3) and wraps ErrUnableToDecrypt;
+// the qf1/qf2 error text names keyset and fingerprints, never key material, the
 // payload or the plaintext (9.2).
 func (r *runtimeResolver) resolveSecret(val *Value, configKey string) (*Value, error) {
 	stored, ok := val.Value.(string)
 	if !ok || val.Type != ValueTypeString {
-		return nil, fmt.Errorf("%w: config %q: secret value is not a qf1 string", ErrUnableToDecrypt, configKey)
+		return nil, fmt.Errorf("%w: config %q: secret value is not a qf1 or qf2 string", ErrUnableToDecrypt, configKey)
 	}
 	plain, err := r.secrets.Decrypt(stored)
 	if err != nil {

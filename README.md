@@ -71,9 +71,11 @@ check `err` and fail on it.
 ## Secrets
 
 Secrets are documents in the workspace's `secrets/` directory. Each value is a
-`qf1:<KEYSET>:<fingerprint>:<payload>` string encrypted to a public key (X25519,
-HKDF-SHA256, AES-256-GCM). The SDK decrypts it when you read the key, so a
-secret is read like any string config:
+`qf1:<KEYSET>:<fingerprint>:<payload>` or `qf2:<KEYSET>:<fingerprint>:<payload>`
+string encrypted to a public key. qf1 uses X25519; qf2 is post-quantum, using
+the X-Wing KEM (X25519 and ML-KEM-768 together). Both then use HKDF-SHA256 and
+AES-256-GCM. The SDK decrypts the value when you read the key, so a secret is
+read like any string config:
 
 ```go
 dsn, ok, err := client.GetStringValue("database.password", nil)
@@ -81,27 +83,40 @@ dsn, ok, err := client.GetStringValue("database.password", nil)
 
 The private keys come from the environment variable the value names, for
 example `QUONFIG_KEYSET` or `QUONFIG_KEYSET_PROD` (names match
-`^QUONFIG_KEYSET(_[A-Z0-9]+)*$`). The value is one or more `qf1-priv-...`
-entries separated by commas; spaces, tabs and newlines around an entry are
-ignored. An entry of a later key format (`qf2-priv-...` and up) is skipped
-with one warning that names the keyset and the entry's position and version,
-never the key, so one variable can carry a qf1 key and its replacement while
-older readers are still deployed. sdk-go v3.0.0 is the first release safe to
-hold a qf2 key. The SDK picks the key by the value's keyset name and fingerprint and
-reads no other variable. `WithEnvLookup` replaces the environment lookup, as
-for ENV_VAR-provided values.
+`^QUONFIG_KEYSET(_[A-Z0-9]+)*$`). The value is one or more `qf1-priv-...` or
+`qf2-priv-...` entries, in any mix and order, separated by commas; spaces,
+tabs and newlines around an entry are ignored. An entry of a later key format
+(`qf3-priv-...` and up) is skipped with one warning that names the keyset and
+the entry's position and version, never the key. The SDK picks the key by the
+value's keyset name, format and fingerprint (a qf1 value never uses a qf2 key
+or the reverse) and reads no other variable. `WithEnvLookup` replaces the
+environment lookup, as for ENV_VAR-provided values.
+
+qf2 needs sdk-go v3.1.0 or later built with Go 1.24 or later (the `go`
+directive in go.mod stays at 1.23; the qf2 code is compiled only on Go 1.24+,
+which has `crypto/mlkem` and `crypto/sha3`). Built with Go 1.23, the SDK still
+reads qf1 values, accepts `qf2-priv-` entries in a keyset (checking only their
+form), and fails each qf2 read with `qf2 unsupported_runtime`, naming the Go
+version it needs.
+
+Before you put a `qf2-priv-` entry in a keyset variable, check that it was
+pasted whole (52 characters). sdk-go v3.0.0 skips a malformed `qf2-priv-` entry
+with a warning, but v3.1.0 and later reject it, and a keyset with a malformed
+entry fails every secret on that keyset, qf1 values included.
 
 - Keysets are read on the first read of a secret, never at startup. A runtime
   with no keyset (or the wrong one) starts and serves every other key; only
   the secret reads fail and your default applies. Detect the failure with
   `errors.Is(err, quonfig.ErrUnableToDecrypt)`. The message reads
-  `unable_to_decrypt: config "<key>": qf1 <class>: ...` (for example
-  `qf1 key_not_held`) and names the keyset and the fingerprints this runtime
+  `unable_to_decrypt: config "<key>": qf1 <class>: ...`, with `qf2` for a
+  qf2 value (for example `qf1 key_not_held` or `qf2 unsupported_runtime`)
+  and names the keyset and the fingerprints this runtime
   holds versus the one needed. It never contains key material or the secret,
   and an invalid keyset name in a value is not echoed. The text is for
   people; match with `errors.Is`, not on the message.
-- Each read of a secret decrypts it again (one X25519 plus AES-GCM, about
-  40-50 microseconds); the SDK does not cache plaintext. In a hot loop, read
+- Each read of a secret decrypts it again (qf1: one X25519 plus AES-GCM,
+  about 40-50 microseconds; qf2 adds an ML-KEM-768 decapsulation); the SDK
+  does not cache plaintext. In a hot loop, read
   the secret once and keep the value.
 - Runtimes that disallow X25519 (for example `GODEBUG=fips140=only`) cannot
   read secrets: each read fails with `ErrUnableToDecrypt` naming that

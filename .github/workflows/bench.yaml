@@ -58,7 +58,8 @@ jobs:
           # and pre-ready getter cases (SDK 3.0 wave, qfg-8seuf.29).
           # v2026.12.14 adds the not_applicable expectation key (case 7, Timeline
           # rule 5).
-          ref: v2026.12.14
+          # v2026.12.16.1 adds the qf2 secrets vectors and opt-in cases (qfg-71so0.2).
+          ref: v2026.12.16.1
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
         with:
