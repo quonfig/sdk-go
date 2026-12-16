@@ -346,7 +346,7 @@ func TestPositiveDerivation(t *testing.T) {
 			if hex.EncodeToString(prk) != c.PrkHex {
 				t.Fatalf("prk mismatch")
 			}
-			key, nonce := deriveKeyNonce(shared, eph, pubR)
+			key, nonce := deriveKeyNonce(hkdfInfo, shared, eph, pubR)
 			if hex.EncodeToString(append(append([]byte{}, key...), nonce...)) != c.OkmHex {
 				t.Fatalf("okm mismatch")
 			}
@@ -772,7 +772,7 @@ func sealForTest(t *testing.T, ks vectorKeyset, plaintext []byte) string {
 		t.Fatal(err)
 	}
 	eph := ephPriv.PublicKey().Bytes()
-	key, nonce := deriveKeyNonce(shared, eph, pubR)
+	key, nonce := deriveKeyNonce(hkdfInfo, shared, eph, pubR)
 	header := "qf1:" + ks.Name + ":" + ks.Keys[0].Fingerprint + ":"
 	block, _ := aes.NewCipher(key)
 	gcm, _ := cipher.NewGCM(block)

@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/quonfig/sdk-go/v3/internal/qf1"
 )
 
 // SDK-level qf1 secret behaviour (qfg-8seuf.9, spec
@@ -446,8 +448,9 @@ func TestConfigTypeSecretValue(t *testing.T) {
 	}
 }
 
-// qf2 runway (spec 6.2 step 4, qfg-0wbpl.4): a keyset env var that also holds
-// a well-formed future-version private entry (qf2-priv-...) still decrypts
+// Future-format runway (qf2 spec 6.2 step 4, qfg-0wbpl.4): a keyset env var
+// that also holds a well-formed future-version private entry (qf3-priv-...;
+// qf2-priv- is a real format now) still decrypts
 // with its qf1 key, and the client logs one warning naming the keyset, the
 // entry's position and its version prefix, never the entry body.
 func TestFutureKeysetEntryIsSkippedWithWarning(t *testing.T) {
@@ -457,7 +460,7 @@ func TestFutureKeysetEntryIsSkippedWithWarning(t *testing.T) {
 	for k, val := range v.PositiveEnv {
 		env[k] = val
 	}
-	const future = "qf2-priv-WWLsaeToztdRjiLEaUVGR70d9Zxk6aGheGolLqLd7ZLsMTSEugKxrjJwGL0ntNeqMVO8rgXf3BHHgzWkhdL62Q"
+	const future = "qf3-priv-WWLsaeToztdRjiLEaUVGR70d9Zxk6aGheGolLqLd7ZLsMTSEugKxrjJwGL0ntNeqMVO8rgXf3BHHgzWkhdL62Q"
 	env[short.Keyset] = future + "," + env[short.Keyset]
 	dir := writeQf1Workspace(t, map[string]string{
 		"secrets/a.secret.json": stringDoc("a.secret", "secret", short.Ciphertext, true),
@@ -485,10 +488,95 @@ func TestFutureKeysetEntryIsSkippedWithWarning(t *testing.T) {
 	if n := strings.Count(logs, "later key format"); n != 1 {
 		t.Fatalf("got %d skipped-entry warnings, want 1; logs:\n%s", n, logs)
 	}
-	if !strings.Contains(logs, short.Keyset) || !strings.Contains(logs, "entry 1 (qf2)") {
+	if !strings.Contains(logs, short.Keyset) || !strings.Contains(logs, "entry 1 (qf3)") {
 		t.Fatalf("warning does not name keyset and entry; logs:\n%s", logs)
 	}
-	if strings.Contains(logs, future[len("qf2-priv-"):][:8]) {
+	if strings.Contains(logs, future[len("qf3-priv-"):][:8]) {
 		t.Fatalf("warning leaks the entry body; logs:\n%s", logs)
+	}
+}
+
+// qf2 through the public Client (qf2 spec 8, 9.3, 9.4): the crypto is pinned
+// against every vector in internal/qf1; this checks the client reads a qf2
+// value, keeps serving qf1 values on a keyset that also holds a qf2 key, and,
+// on a build without X-Wing (Go before 1.24, or the quonfig_noxwing test tag),
+// fails only the qf2 get with unsupported_runtime.
+
+type sdkQf2Vectors struct {
+	PositiveEnv map[string]string `json:"positiveEnv"`
+	Positive    []sdkQf1Positive  `json:"positive"`
+	DecryptOnly []struct {
+		Name       string            `json:"name"`
+		Ciphertext string            `json:"ciphertext"`
+		Env        map[string]string `json:"env"`
+		Plaintext  string            `json:"plaintext"`
+	} `json:"decryptOnly"`
+}
+
+func loadSDKQf2Vectors(t *testing.T) *sdkQf2Vectors {
+	t.Helper()
+	path := filepath.Join("..", "integration-test-data", "tests", "secrets", "qf2-vectors.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading qf2 vectors %s: %v", path, err)
+	}
+	var v sdkQf2Vectors
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Positive) == 0 || len(v.DecryptOnly) == 0 {
+		t.Fatal("no qf2 vectors")
+	}
+	return &v
+}
+
+func TestQf2SecretThroughClient(t *testing.T) {
+	v := loadSDKQf2Vectors(t)
+	short := v.Positive[0]
+	var legacy struct {
+		Ciphertext string
+		Env        map[string]string
+		Plaintext  string
+	}
+	for _, c := range v.DecryptOnly {
+		if c.Name == "qf1-value-in-mixed-keyset" {
+			legacy.Ciphertext, legacy.Env, legacy.Plaintext = c.Ciphertext, c.Env, c.Plaintext
+		}
+	}
+	if legacy.Ciphertext == "" {
+		t.Fatal("no qf1-value-in-mixed-keyset vector")
+	}
+	env := map[string]string{}
+	for k, val := range v.PositiveEnv {
+		env[k] = val
+	}
+	for k, val := range legacy.Env {
+		env[k] = val
+	}
+	dir := writeQf1Workspace(t, map[string]string{
+		"secrets/pq.secret.json":     stringDoc("pq.secret", "secret", short.Ciphertext, true),
+		"secrets/legacy.secret.json": stringDoc("legacy.secret", "secret", legacy.Ciphertext, true),
+		"configs/plain.json":         stringDoc("plain", "config", "plain-value", false),
+	})
+	c := newDatadirClient(t, dir, env)
+
+	if got, ok, err := c.GetStringValue("legacy.secret", nil); err != nil || !ok || got != legacy.Plaintext {
+		t.Fatalf("qf1 value on a mixed keyset = %q ok=%v err=%v; want %q", got, ok, err, legacy.Plaintext)
+	}
+	got, ok, err := c.GetStringValue("pq.secret", nil)
+	if qf1.XWingAvailable() {
+		if err != nil || !ok || got != short.Plaintext {
+			t.Fatalf("pq.secret = %q ok=%v err=%v; want %q", got, ok, err, short.Plaintext)
+		}
+	} else {
+		if !errors.Is(err, ErrUnableToDecrypt) || ok || got != "" {
+			t.Fatalf("pq.secret = %q ok=%v err=%v; want ErrUnableToDecrypt", got, ok, err)
+		}
+		if !strings.Contains(err.Error(), "qf2 unsupported_runtime") || !strings.Contains(err.Error(), short.Keyset) {
+			t.Fatalf("error %q does not name class and keyset", err)
+		}
+	}
+	if got, _, _ := c.GetStringValue("plain", nil); got != "plain-value" {
+		t.Fatalf("plain = %q", got)
 	}
 }

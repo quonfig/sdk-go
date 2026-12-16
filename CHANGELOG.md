@@ -4,6 +4,26 @@ All notable changes to the Quonfig Go SDK are documented here.
 
 ## Unreleased
 
+### Added
+
+- Reads qf2 secrets (`qf2:<KEYSET>:<fingerprint>:<payload>`, post-quantum
+  X-Wing: X25519 and ML-KEM-768) beside qf1 (qfg-71so0.3, qf2 spec
+  `project/plans/secrets-qf2-spec.md`). A keyset variable may hold
+  `qf1-priv-` and `qf2-priv-` entries in any mix; lookup is by keyset, format
+  and fingerprint. qf2 needs Go 1.24 or later at build time; built with Go
+  1.23 the SDK keeps reading qf1, holds `qf2-priv-` entries without using
+  them, and fails each qf2 read with the new class `unsupported_runtime`. The
+  `go` directive stays at 1.23 and no dependency is added.
+
+### Changed
+
+- A malformed `qf2-priv-` entry in a keyset variable is now `keyset_invalid`
+  (it was skipped with a warning), which fails every secret on that keyset,
+  qf1 values included. Check that a pasted `qf2-priv-` entry is whole (52
+  characters) before upgrading. Only `qf3-priv-` and later are skipped now.
+- `key_not_held` lists the held fingerprints with their format, for example
+  `[b3f48931 (qf1)]`.
+
 ## 3.0.0 - 2026-12-14
 
 v3.0.0 (qfg-8seuf.29.7). The module path is now `github.com/quonfig/sdk-go/v3`.

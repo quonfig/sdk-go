@@ -36,7 +36,10 @@ jobs:
           # and pre-ready getter cases (SDK 3.0 wave, qfg-8seuf.29).
           # v2026.12.14 adds the not_applicable expectation key (case 7, Timeline
           # rule 5).
-          ref: v2026.12.14
+          # v2026.12.16.1 adds the qf2 secrets vectors and opt-in cases (qfg-71so0.2).
+          # v2026.12.16.3 adds the go qf2 generator target and renames the qf1
+          # qf2-prefixed version vector to version-qf3 (qfg-71so0.3).
+          ref: v2026.12.16.3
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
         with:
@@ -100,9 +103,25 @@ jobs:
           git diff --exit-code internal/fixtures/ \
             || { echo "::error::Generated integration tests are out of sync with integration-test-data. Run scripts/generate-fixtures.sh and commit the result."; exit 1; }
 
+      # QUONFIG_REQUIRE_XWING makes TestXWingCompiledInWhenRequired fail if this
+      # build lost X-Wing, so the X-Wing tests cannot all skip and stay green.
+      # The quonfig_noxwing step below leaves it unset on purpose.
       - name: Test
         working-directory: sdk-go
+        env:
+          QUONFIG_REQUIRE_XWING: '1'
         run: go test -race -short ./...
+
+      # qf2 secrets need crypto/mlkem and crypto/sha3 (Go 1.24); go.mod stays
+      # at 1.23, so an older toolchain builds internal/qf1/xwing_stub.go and
+      # every qf2 read fails unsupported_runtime (qf2 spec 9.4). CI's Go is
+      # newer, so the quonfig_noxwing tag selects that stub here and the
+      # secrets tests run as a build without X-Wing.
+      - name: Test secrets on a build without X-Wing
+        working-directory: sdk-go
+        run: |
+          go vet -tags quonfig_noxwing ./...
+          go test -race -short -count=1 -tags quonfig_noxwing -run 'Qf|Secret|XWing' . ./internal/qf1/ ./internal/fixtures/
 
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a  # v9.3.0
