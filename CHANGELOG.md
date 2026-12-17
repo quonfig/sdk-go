@@ -4,6 +4,8 @@ All notable changes to the Quonfig Go SDK are documented here.
 
 ## Unreleased
 
+## 3.1.0 - 2026-12-17
+
 ### Added
 
 - Reads qf2 secrets (`qf2:<KEYSET>:<fingerprint>:<payload>`, post-quantum
